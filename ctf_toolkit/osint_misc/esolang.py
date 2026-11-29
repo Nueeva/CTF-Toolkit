@@ -67,17 +67,29 @@ def ook_to_brainfuck(source: str, variant: str = "standard") -> str:
     if len(tokens) % 2 != 0:
         raise ValueError("Ook! source must contain an even number of tokens")
 
-    # Standard Ook! mapping per published specification (David Morgan-Mar)
-    ook_map = {
-        "Ook. Ook.": ">",
-        "Ook! Ook.": "+",
-        "Ook? Ook.": ".",
-        "Ook. Ook!": "-",
-        "Ook! Ook!": "<",
-        "Ook. Ook?": ",",
-        "Ook! Ook?": "[",
-        "Ook? Ook!": "]",
-    }
+    if variant == "inverted":
+        ook_map = {
+            "Ook. Ook.": "+",
+            "Ook! Ook!": "-",
+            "Ook! Ook.": ".",
+            "Ook. Ook!": ">",
+            "Ook? Ook.": "<",
+            "Ook. Ook?": ",",
+            "Ook! Ook?": "[",
+            "Ook? Ook!": "]",
+        }
+    else:
+        # Standard Ook! mapping per published specification (David Morgan-Mar)
+        ook_map = {
+            "Ook. Ook.": ">",
+            "Ook! Ook.": "+",
+            "Ook? Ook.": ".",
+            "Ook. Ook!": "-",
+            "Ook! Ook!": "<",
+            "Ook. Ook?": ",",
+            "Ook! Ook?": "[",
+            "Ook? Ook!": "]",
+        }
 
     bf: list[str] = []
     for i in range(0, len(tokens), 2):
@@ -88,8 +100,8 @@ def ook_to_brainfuck(source: str, variant: str = "standard") -> str:
 
 
 def ook_eval(source: str, input_str: str = "", max_steps: int = 5_000_000, variant: str = "standard") -> str:
-    """Interpret and execute Ook! source code directly per standard specification."""
-    bf_code = ook_to_brainfuck(source)
+    """Interpret and execute Ook! source code directly per standard or inverted variant."""
+    bf_code = ook_to_brainfuck(source, variant=variant)
     return brainfuck_eval(bf_code, input_str=input_str, max_steps=max_steps)
 
 

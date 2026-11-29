@@ -78,7 +78,9 @@ def fmtstr_payload(
             break
         prefix_len = cand_len
 
-    payload = bytearray(fmt.encode("ascii") + b"\x00" * pad_len)
+    # Pad with printable ASCII after all %hhn specifiers so C-string inputs
+    # (e.g. strcpy/gets) do not truncate before reaching the stacked addresses.
+    payload = bytearray(fmt.encode("ascii") + b"A" * pad_len)
     for addr, _ in sorted_writes:
         payload.extend(struct.pack(pack_fmt, addr))
 

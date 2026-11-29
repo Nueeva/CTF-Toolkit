@@ -8,7 +8,7 @@ def solve_challenge_text(desc: str) -> str | None:
     # 1. Primary: Omni-solver auto hub (universal entrypoint)
     try:
         from ctf_toolkit.crypto.omni_solver import auto_solve_hub
-        hub_res = auto_solve_hub(desc)
+        hub_res = auto_solve_hub(desc, allow_network=False)
         if hub_res.get("flags_found"):
             return hub_res["flags_found"][0]["flag"]
         best = hub_res.get("best_result")

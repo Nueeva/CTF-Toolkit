@@ -100,7 +100,7 @@ def ecdsa_biased_nonce_recover(
             if k0_cand > 0:
                 d_cand = ((k0_cand - u0) * inv_t0) % n
                 # Verify across all signatures
-                if all((pow(s, -1, n) * (h + r * d_cand)) % n < X for h, r, s in cleaned[:3]):
+                if all((pow(s, -1, n) * (h + r * d_cand)) % n < X for h, r, s in cleaned):
                     return d_cand
 
         # Secondary search for small entries
@@ -109,7 +109,7 @@ def ecdsa_biased_nonce_recover(
             if val != 0 and abs(val) < X:
                 k0_cand = abs(val) % n
                 d_cand = ((k0_cand - u0) * inv_t0) % n
-                if all((pow(s, -1, n) * (h + r * d_cand)) % n < X for h, r, s in cleaned[:3]):
+                if all((pow(s, -1, n) * (h + r * d_cand)) % n < X for h, r, s in cleaned):
                     return d_cand
 
     return None

@@ -50,7 +50,7 @@ COMMON_SECRETS = [
 ]
 
 
-def auto_solve_hub(raw_text: str) -> dict[str, Any]:
+def auto_solve_hub(raw_text: str, allow_network: bool = False) -> dict[str, Any]:
     """Master single-click solver. Accepts anything and runs full pipeline."""
     text = (raw_text or "").strip()
     if not text:
@@ -79,9 +79,9 @@ def auto_solve_hub(raw_text: str) -> dict[str, Any]:
         res["steps_taken"].append(f"Immediate regex hit for template '{tmpl}'.")
         return res
 
-    # Step 0.5: Check for live target URL (Web Challenge Scanner)
+    # Step 0.5: Check for live target URL (Web Challenge Scanner — requires allow_network=True)
     url_match = re.search(r"https?://[^\s<>\"']+", text)
-    if url_match and ("http://" in text.lower() or "https://" in text.lower()):
+    if allow_network and url_match and ("http://" in text.lower() or "https://" in text.lower()):
         target_url = url_match.group(0)
         # Avoid external platform URLs
         if not any(k in target_url.lower() for k in ("getsflag.com", "github.com", "google.com", "ctf.apexsions.com")):
@@ -134,11 +134,14 @@ def auto_solve_hub(raw_text: str) -> dict[str, Any]:
                 res["flags_found"].extend(flags)
             return res
 
+    # Step 2.8: Strip optional single leading file/label header like "cipher.txt:\n\n..."
+    payload_body = re.sub(r"^[A-Za-z0-9_.\-]+:\s*\n+", "", text, count=1).strip()
+
     # Step 3: Check for Morse
-    if re.fullmatch(r"[.\- /_\n]+", text) and any(c in text for c in (".-", "-.", "...", "---")):
+    if re.fullmatch(r"[.\- /_\n]+", payload_body) and any(c in payload_body for c in (".-", "-.", "...", "---")):
         res["steps_taken"].append("Detected Morse code alphabet.")
         try:
-            cand = morse_decode(text)
+            cand = morse_decode(payload_body)
             if cand:
                 res["type_detected"] = "Morse Code"
                 res["best_result"] = cand
@@ -150,7 +153,7 @@ def auto_solve_hub(raw_text: str) -> dict[str, Any]:
             pass
 
     # Step 4: Check for A1Z26 (e.g. 7-5-20-19-6-12-1-7)
-    if re.fullmatch(r"(?:\d{1,2}[ -/,\.]?)+", text) and any(s in text for s in ("-", " ", ",")):
+    if re.fullmatch(r"\d{1,2}(?:[- /,.]+\d{1,2})+", text):
         try:
             cand = a1z26_decode(text)
             if cand and len(cand) >= 4:
@@ -217,6 +220,22 @@ def auto_solve_hub(raw_text: str) -> dict[str, Any]:
                 return res
     except Exception:
         pass
+
+    # Step 7.5: EVM 0x-prefixed calldata / revert / storage slot hex blobs
+    evm_hexes = re.findall(r"0[xX]([0-9a-fA-F]{16,})", text)
+    for hx in evm_hexes:
+        try:
+            even_hx = hx if len(hx) % 2 == 0 else "0" + hx
+            raw_evm = bytes.fromhex(even_hx)
+            flags = mgr.extract_flags(raw_evm)
+            if flags:
+                res["type_detected"] = "EVM Hex / Calldata"
+                res["best_result"] = flags[0]["flag"]
+                res["flags_found"].extend(flags)
+                res["steps_taken"].append("Extracted flag from 0x-prefixed EVM hex payload.")
+                return res
+        except Exception:
+            pass
 
     # Fallback: Cipher identification metadata
     cid = identify_cipher_text(text)
@@ -325,7 +344,8 @@ def solve_rsa_intent(
             if auto_res and isinstance(auto_res, dict) and "plaintext" in auto_res:
                 pt_b = auto_res["plaintext"]
                 res["success"] = True
-                res["method"] = f"Autonomous Attack: {auto_res.get('observed_attack', 'auto')}"
+                attack_name = auto_res.get("attack") or auto_res.get("observed_attack", "auto")
+                res["method"] = f"Autonomous Attack: {attack_name}"
                 res["plaintext"] = pt_b.decode("utf-8", errors="replace") if isinstance(pt_b, bytes) else str(pt_b)
                 res["flag"] = get_flag_manager().find_first_flag(res["plaintext"])
                 res["details"] = {k: v for k, v in auto_res.items() if k != "plaintext"}

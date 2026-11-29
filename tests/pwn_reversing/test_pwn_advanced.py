@@ -23,7 +23,10 @@ from ctf_toolkit.pwn.format_string import fmtstr_payload
 
 def test_shellcraft_sh_x86_64():
     sc = sh_x86_64()
-    assert len(sc) == 26
+    assert len(sc) == 24
+    # Must invoke sys_execve (rax = 59 = 0x3b), not execveat (0x142)
+    assert sc[:3] == b"\x6a\x3b\x58"
+    assert sc.endswith(b"\x0f\x05")
     assert is_null_free(sc)
     assert b"/bin//sh" in sc or b"//bin/sh" in sc
     assert not has_badchars(sc, b"\x00")
@@ -47,8 +50,25 @@ def test_shellcraft_xor_encoder():
     raw_payload = b"\x31\xc0\x50\x68\x2f\x2f\x73\x68\x00\x0a\x0d\x90\x90"
     encoded = encode_xor(raw_payload, badchars=b"\x00\x0a\x0d")
     assert not has_badchars(encoded, b"\x00\x0a\x0d")
-    # Verify decoder stub is prepended
-    assert encoded.startswith(b"\xeb\x0b\x5e\x31\xc9")
+    # Verify x86_64 decoder stub jumps cleanly to call_pop, loops, and decodes payload
+    assert encoded.startswith(b"\xeb\x0e\x5e\x48\x31\xc9")
+
+    # Simulate exact relative RIP offsets in the stub:
+    jmp1_target = 2 + struct.unpack_from("<b", encoded, 1)[0]
+    assert encoded[jmp1_target] == 0xE8  # call rel32
+    call_next_ip = jmp1_target + 5
+    call_target = call_next_ip + struct.unpack_from("<i", encoded, jmp1_target + 1)[0]
+    assert call_target == 2 and encoded[call_target] == 0x5E  # pop rsi
+    rsi = call_next_ip
+    rcx = encoded[7]  # mov cl, length
+    key = encoded[11]  # xor byte ptr [rsi + rcx - 1], key
+    buf = bytearray(encoded)
+    while rcx > 0:
+        buf[rsi + rcx - 1] ^= key
+        rcx -= 1
+    jmp2_target = (jmp1_target) + struct.unpack_from("<b", encoded, jmp1_target - 1)[0]
+    assert jmp2_target == rsi
+    assert bytes(buf[rsi : rsi + len(raw_payload)]) == raw_payload
 
 
 def test_srop_sigreturn_frame_builder():
@@ -79,6 +99,10 @@ def test_fmtstr_payload_64bit():
     assert b"$hhn" in payload
     # Payload must be aligned to 8-byte boundary
     assert len(payload) % 8 == 0
+    # Alignment padding before packed addresses must not insert NUL terminators
+    prefix_end = payload.rfind(b"$hhn") + 4
+    first_addr_pos = min(payload.find(struct.pack("<Q", target_addr + i)) for i in range(3))
+    assert b"\x00" not in payload[:first_addr_pos] and prefix_end <= first_addr_pos
     # Address must be packed at the end of the payload
     assert struct.pack("<Q", target_addr) in payload
     assert struct.pack("<Q", target_addr + 1) in payload

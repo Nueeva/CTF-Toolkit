@@ -31,6 +31,18 @@ except ImportError:
     pass
 
 
+FLAG_PATTERN = rb"(?:TECHCOMFEST\d*|COMPFEST\d*|GEMASTIK\d*|WRECKIT\d*|HOLOGY\d*|SLASHROOT\d*|GETSFLAG|CTFLEARN|picoCTF|SEKAI|HIDC\d*|ARA\d*|CHTB|HTB|THM|ASIS|DICE|HOPE|OOO|ARKAV|LACTF|ACTF|LKS|CTF|FLAG|CT)\{([^}\r\n]{3,100})\}"
+_FLAG_BYTES_RE = re.compile(FLAG_PATTERN, re.IGNORECASE)
+_B64_CLEAN_RE = re.compile(rb"^[A-Za-z0-9+/=_-]{4,}$")
+_WHITESPACE_RE = re.compile(rb"\s+")
+_HEX_CLEAN_RE = re.compile(rb"^[0-9a-fA-F]+$")
+_XOR_TABLES: tuple[bytes, ...] = tuple(
+    bytes.maketrans(bytes(range(256)), bytes(b ^ k for b in range(256)))
+    for k in range(256)
+)
+_B64_CHARS = frozenset(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=")
+
+
 def index_of_coincidence(data: bytes) -> float:
     """Calculate the Index of Coincidence (IC) for text bytes."""
     letters = [b for b in data if (65 <= b <= 90) or (97 <= b <= 122)]
@@ -52,7 +64,7 @@ def score_plaintext(data: bytes) -> float:
         return -100.0
 
     # 1. CTF Flag check (Instant high score)
-    flag_match = re.search(rb"(?:TECHCOMFEST\d*|COMPFEST\d*|GEMASTIK\d*|WRECKIT\d*|HOLOGY\d*|SLASHROOT\d*|GETSFLAG|CTFLEARN|picoCTF|SEKAI|HIDC\d*|ARA\d*|CHTB|HTB|THM|ASIS|DICE|HOPE|OOO|ARKAV|LACTF|ACTF|LKS|CTF|FLAG|CT)\{[^\n\r\}]{3,100}\}", data, re.IGNORECASE)
+    flag_match = _FLAG_BYTES_RE.search(data)
     if flag_match:
         return 10000.0 + len(data)
 
@@ -92,23 +104,28 @@ def apply_step(op: str, data: bytes) -> bytes | None:
     """Safely apply a single cryptographic/encoding transformation."""
     try:
         if op == "b64d":
-            # Strip whitespace
-            clean = re.sub(rb"\s+", b"", data)
+            # Strip whitespace and require valid Base64/Base64URL characters
+            clean = _WHITESPACE_RE.sub(b"", data)
+            if not _B64_CLEAN_RE.fullmatch(clean):
+                return None
+            clean = clean.replace(b"-", b"+").replace(b"_", b"/")
             if len(clean) % 4 != 0:
                 clean += b"=" * (4 - len(clean) % 4)
-            res = base64.b64decode(clean, validate=False)
+            res = base64.b64decode(clean, validate=True)
             return res if res and res != data else None
 
         if op == "b32d":
-            clean = re.sub(rb"\s+", b"", data).upper()
+            clean = _WHITESPACE_RE.sub(b"", data).upper()
             if len(clean) % 8 != 0:
                 clean += b"=" * (8 - len(clean) % 8)
             res = base64.b32decode(clean)
             return res if res and res != data else None
 
         if op == "hex_d":
-            clean = re.sub(rb"\s+", b"", data)
-            if re.match(rb"^[0-9a-fA-F]+$", clean) and len(clean) % 2 == 0:
+            clean = _WHITESPACE_RE.sub(b"", data)
+            if clean.lower().startswith(b"0x"):
+                clean = clean[2:]
+            if _HEX_CLEAN_RE.fullmatch(clean) and len(clean) >= 2 and len(clean) % 2 == 0:
                 res = bytes.fromhex(clean.decode("ascii"))
                 return res if res and res != data else None
             return None
@@ -139,7 +156,7 @@ def apply_step(op: str, data: bytes) -> bytes | None:
 
         if op.startswith("xor:"):
             key = int(op.split(":")[1], 16)
-            return xor_bytes(data, key)
+            return data.translate(_XOR_TABLES[key & 0xFF])
 
     except Exception:
         return None
@@ -158,8 +175,6 @@ CANDIDATE_OPS = [
     "atbash",
     "reverse",
 ]
-
-FLAG_PATTERN = rb"(?:TECHCOMFEST\d*|COMPFEST\d*|GEMASTIK\d*|WRECKIT\d*|HOLOGY\d*|SLASHROOT\d*|GETSFLAG|CTFLEARN|picoCTF|SEKAI|HIDC\d*|ARA\d*|CHTB|HTB|THM|ASIS|DICE|HOPE|OOO|ARKAV|LACTF|ACTF|LKS|CTF|FLAG|CT)\{([^}\r\n]{3,100})\}"
 
 COMMON_ENGLISH_WORDS = {
     "the", "be", "to", "of", "and", "a", "in", "that", "have", "i", "it", "for", "not", "on", "with", "he",
@@ -199,7 +214,7 @@ def evaluate_english_readability(text: str) -> float:
 
 def refine_flag_inner(data: bytes) -> tuple[bytes, list[str]]:
     """If data matches flag wrapper, test classic shift transformations on the inner content."""
-    flag_m = re.search(FLAG_PATTERN, data, re.IGNORECASE)
+    flag_m = _FLAG_BYTES_RE.search(data)
     if not flag_m:
         return data, []
     prefix = flag_m.group(0).split(b"{")[0].decode("latin-1")
@@ -287,26 +302,33 @@ def solve_magic(data: bytes, max_depth: int = 4, max_states: int = 150) -> tuple
         if depth >= max_depth:
             continue
 
-        # Check candidate transforms
-        ops_to_try = list(CANDIDATE_OPS)
+        # Check candidate transforms; avoid redundant alternating classical shuffles
+        last_op = path[-1] if path else ""
+        ops_to_try = [
+            op for op in CANDIDATE_OPS
+            if not (op in ("rot13", "atbash", "reverse") and (op == last_op or op in path))
+        ]
 
-        # Single-byte XOR candidate exploration
+        # Single-byte XOR candidate exploration (C-speed bytes.translate on preview slice)
         if len(current) >= 4:
+            preview = current[:512]
+            plen = len(preview)
             scored_keys = []
             for k in range(1, 256):
-                dec = xor_bytes(current, k)
-                if re.search(rb"(?:TECHCOMFEST\d*|COMPFEST\d*|GEMASTIK\d*|WRECKIT\d*|HOLOGY\d*|SLASHROOT\d*|GETSFLAG|CTFLEARN|picoCTF|SEKAI|HIDC\d*|ARA\d*|CHTB|HTB|THM|ASIS|DICE|HOPE|OOO|ARKAV|LACTF|ACTF|LKS|CTF|FLAG|CT)\{[^\n\r\}]{3,100}\}", dec, re.IGNORECASE):
+                dec = preview.translate(_XOR_TABLES[k])
+                if _FLAG_BYTES_RE.search(dec):
                     ops_to_try.append(f"xor:0x{k:02x}")
                     break
-                b64_cnt = sum(1 for b in dec if (65 <= b <= 90) or (97 <= b <= 122) or (48 <= b <= 57) or b in (43, 47, 61))
+                b64_cnt = sum(1 for b in dec if b in _B64_CHARS)
                 prn_cnt = sum(1 for b in dec if 32 <= b <= 126 or b in (9, 10, 13))
-                s_k = (b64_cnt / len(dec)) * 60.0 + (prn_cnt / len(dec)) * 40.0
+                s_k = (b64_cnt / plen) * 60.0 + (prn_cnt / plen) * 40.0
                 scored_keys.append((s_k, k))
-            scored_keys.sort(reverse=True)
-            for _, k in scored_keys[:4]:
-                op_k = f"xor:0x{k:02x}"
-                if op_k not in ops_to_try:
-                    ops_to_try.append(op_k)
+            else:
+                scored_keys.sort(reverse=True)
+                for _, k in scored_keys[:4]:
+                    op_k = f"xor:0x{k:02x}"
+                    if op_k not in ops_to_try:
+                        ops_to_try.append(op_k)
 
         for op in ops_to_try:
             nxt = apply_step(op, current)

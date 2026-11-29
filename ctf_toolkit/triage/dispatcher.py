@@ -110,10 +110,9 @@ class AutoTriageDispatcher:
                     # Try single-byte XOR brute on active bit-planes
                     for k in (90, 170):
                         xored = bytes(b ^ k for b in pdata[:128])
-                        if b"GETSFLAG{" in xored:
-                            x_fl = get_flag_manager().extract_flags(xored)
-                            if x_fl:
-                                res["flags_found"].extend([f["flag"] for f in x_fl])
+                        x_fl = get_flag_manager().extract_flags(xored)
+                        if x_fl:
+                            res["flags_found"].extend([f["flag"] for f in x_fl])
             except Exception as e:
                 res["extracted_findings"]["png_error"] = str(e)
 
@@ -196,24 +195,54 @@ class AutoTriageDispatcher:
             meta_blob = []
             try:
                 if ext == ".pdf" or data.startswith(b"%PDF"):
-                    from ctf_toolkit.forensics.pdf_tools import extract_pdf_metadata
+                    from ctf_toolkit.forensics.pdf_tools import (
+                        extract_pdf_decompressed_streams,
+                        extract_pdf_metadata,
+                        scan_pdf_raw_objects,
+                    )
                     meta = extract_pdf_metadata(data)
                     res["extracted_findings"]["pdf_meta"] = meta
                     if isinstance(meta, dict):
-                        meta_blob = [str(v) for v in meta.values()]
+                        meta_blob.extend(str(v) for v in meta.values())
+                    meta_blob.extend(scan_pdf_raw_objects(data))
+                    for st in extract_pdf_decompressed_streams(data):
+                        meta_blob.append(st.decode("latin-1", errors="ignore"))
                 elif ext in (".docx", ".docm"):
-                    from ctf_toolkit.forensics.docx_tools import extract_docx_metadata
+                    from ctf_toolkit.forensics.docx_tools import (
+                        extract_docx_comments,
+                        extract_docx_embeddings,
+                        extract_docx_hidden_vanish,
+                        extract_docx_metadata,
+                        extract_docx_tracked_revisions,
+                    )
+                    from ctf_toolkit.forensics.xlsx_tools import extract_ooxml_vba_strings
                     meta = extract_docx_metadata(data)
                     res["extracted_findings"]["docx_meta"] = meta
                     if isinstance(meta, dict):
-                        meta_blob = [str(v) for v in meta.values()]
+                        meta_blob.extend(str(v) for v in meta.values())
+                    meta_blob.extend(extract_docx_hidden_vanish(data))
+                    meta_blob.extend(extract_docx_comments(data))
+                    revs = extract_docx_tracked_revisions(data)
+                    meta_blob.extend(revs.get("ins", []))
+                    meta_blob.extend(revs.get("del", []))
+                    for emb in extract_docx_embeddings(data).values():
+                        meta_blob.append(emb.decode("latin-1", errors="ignore"))
+                    meta_blob.extend(extract_ooxml_vba_strings(data))
                 elif ext in (".xlsx", ".xlsm"):
-                    from ctf_toolkit.forensics.xlsx_tools import extract_xlsx_metadata
+                    from ctf_toolkit.forensics.xlsx_tools import (
+                        extract_ooxml_vba_strings,
+                        extract_xlsx_cell_comments,
+                        extract_xlsx_hidden_sheets,
+                        extract_xlsx_metadata,
+                    )
                     meta = extract_xlsx_metadata(data)
                     res["extracted_findings"]["xlsx_meta"] = meta
                     if isinstance(meta, dict):
-                        meta_blob = [str(v) for v in meta.values()]
-                # Scan every metadata value for embedded flag strings
+                        meta_blob.extend(str(v) for v in meta.values())
+                    meta_blob.extend(extract_xlsx_hidden_sheets(data))
+                    meta_blob.extend(extract_xlsx_cell_comments(data))
+                    meta_blob.extend(extract_ooxml_vba_strings(data))
+                # Scan every metadata and hidden document value for embedded flag strings
                 for val in meta_blob:
                     fl = get_flag_manager().extract_flags(val)
                     if fl:
@@ -256,7 +285,52 @@ class AutoTriageDispatcher:
             except Exception as e:
                 res["extracted_findings"]["elf_error"] = str(e)
 
+        # --- Handler J: PYC Bytecode Constants Specialist ---
+        if ext == ".pyc":
+            res["dispatched_specialists"].append("PYC_Bytecode_Specialist")
+            try:
+                from ctf_toolkit.forensics.pyc_decompile import solve_pyc_byte_transform
+                consts = solve_pyc_byte_transform(data)
+                res["extracted_findings"]["pyc_constants_count"] = len(consts)
+                for item in consts:
+                    pfl = get_flag_manager().extract_flags(item)
+                    if pfl:
+                        res["flags_found"].extend([f["flag"] for f in pfl])
+            except Exception as e:
+                res["extracted_findings"]["pyc_error"] = str(e)
+
+        # --- Handler K: Raw Compressed / Esolang / Text Artifact Specialist ---
+        if not is_office and not is_png and not is_jpeg and not is_gif and not is_pcap and not is_zip and not is_elf:
+            try:
+                from ctf_toolkit.forensics.carve import decompress_any
+                decompressed = decompress_any(data)
+                if decompressed and len(decompressed) >= 4:
+                    dfl = get_flag_manager().extract_flags(decompressed)
+                    if dfl or ext in (".zlib", ".gz", ".bz2", ".xz"):
+                        res["dispatched_specialists"].append("Compression_Specialist")
+                        res["flags_found"].extend([f["flag"] for f in dfl])
+            except Exception:
+                pass
+            if ext in (".bf", ".ook", ".txt", ".uu", ".qp", ".b32", ".b58", ".a85", ".b85", ".hex", ".json", ".ns", ".bencode", ".torrent") or len(data) <= 16384:
+                try:
+                    from ctf_toolkit.utils.ctf_auto_solver import solve_challenge_text
+                    text_sample = data.decode("utf-8", errors="ignore")
+                    if text_sample.strip():
+                        solved_txt = solve_challenge_text(text_sample)
+                        if solved_txt:
+                            s_fl = get_flag_manager().extract_flags(solved_txt)
+                            if s_fl:
+                                res["dispatched_specialists"].append("Text_AutoSolver_Specialist")
+                                res["flags_found"].extend([f["flag"] for f in s_fl])
+                except Exception:
+                    pass
+
         # --- Handler H: Universal Carve & Transform Pass ---
+        # Skip expensive recursive re-carving on Office docs when Document_Specialist already extracted flags.
+        if is_office and res["flags_found"]:
+            res["flags_found"] = list(dict.fromkeys(res["flags_found"]))
+            return res
+
         # Any specimen may hide the flag inside an appended archive, a base64
         # metadata blob, a hex log line or a rot13 comment. Carve every embedded
         # container, unpack it, then run every reversible transform over the
@@ -265,16 +339,19 @@ class AutoTriageDispatcher:
             from ctf_toolkit.forensics.carve import carve_and_expand, transform_candidates
             from ctf_toolkit.forensics.log_pcap_analyzer import analyze_log_artifacts
 
-            # Run specialized log analyzer if data contains log lines
-            log_strings = analyze_log_artifacts(data.decode("latin-1", errors="ignore"))
-            for ls in log_strings:
-                ls_fl = get_flag_manager().extract_flags(ls)
-                if ls_fl:
-                    res["flags_found"].extend([f["flag"] for f in ls_fl])
-            carved = carve_and_expand(data, depth=2)
+            # Run specialized log analyzer only on text-like payloads (avoid regex scans on 2MB+ ELF binaries)
+            if not is_elf and len(data) <= 262144:
+                log_strings = analyze_log_artifacts(data.decode("latin-1", errors="ignore"))
+                for ls in log_strings:
+                    ls_fl = get_flag_manager().extract_flags(ls)
+                    if ls_fl:
+                        res["flags_found"].extend([f["flag"] for f in ls_fl])
+            carved = carve_and_expand(data, depth=2) if len(data) <= 1_048_576 else []
             if carved:
                 res["dispatched_specialists"].append("Carve_Engine")
-            carriers = [("self", data)] + carved
+            max_self = 65536 if is_elf else 262144
+            self_blob = data[:max_self] if len(data) > max_self else data
+            carriers = [("self", self_blob)] + carved
             # image/document metadata strings are carriers too
             for key, val in list(res["extracted_findings"].items()):
                 if isinstance(val, (str, bytes)):

@@ -54,6 +54,7 @@ def solve_rsa_auto(
     dp: int | None = None,
     phi: int | None = None,
     d: int | None = None,
+    allow_network: bool = True,
 ) -> dict[str, Any]:
     """
     Autonomous multi-attack RSA orchestrator (`RsaCtfTool` style).
@@ -94,7 +95,7 @@ def solve_rsa_auto(
     # Small prime factor check
     small_res = rsa_factor_small(n, e, c, limit=200_000)
     if isinstance(small_res, bytes):
-        return {"observed_attack": "small_prime_factor", "plaintext": small_res}
+        return {"attack": "small_prime_factor", "observed_attack": "small_prime_factor", "plaintext": small_res}
 
     # Wiener's attack
     w_d = wiener_attack(e, n)
@@ -105,7 +106,7 @@ def solve_rsa_auto(
     fermat_res = fermat_factor(n, max_iter=2_000_000)
     if fermat_res is not None:
         p, q = fermat_res
-        return {"observed_attack": "fermat", "plaintext": rsa_solve_pqec(p, q, e, c), "p": p, "q": q}
+        return {"attack": "fermat", "observed_attack": "fermat", "plaintext": rsa_solve_pqec(p, q, e, c), "p": p, "q": q}
 
     # Pollard p - 1 (smooth p-1)
     p_pollard = pollard_p_minus_1(n, B=100_000)
@@ -135,6 +136,7 @@ def solve_rsa_auto(
             if gcd(e, phi_fac) == 1:
                 d_fac = modinv(e, phi_fac)
                 return {
+                    "attack": "factor_cascade",
                     "observed_attack": "factor_cascade",
                     "plaintext": int_to_bytes(pow(c, d_fac, n)),
                     "d": d_fac,
@@ -145,23 +147,25 @@ def solve_rsa_auto(
 
     # FactorDB online oracle check — LAST resort: offline methods first, so
     # results do not depend on network access or a third-party database.
-    try:
-        from ctf_toolkit.crypto.factordb import factordb_factor
-        fdb_factors = factordb_factor(n, timeout=4.0)
-        if fdb_factors and len(fdb_factors) >= 2:
-            phi_fdb = 1
-            for f_item in fdb_factors:
-                phi_fdb *= (f_item - 1)
-            if gcd(e, phi_fdb) == 1:
-                d_cand = modinv(e, phi_fdb)
-                pt_fdb = int_to_bytes(pow(c, d_cand, n))
-                return {
-                    "observed_attack": "factordb_lookup",
-                    "plaintext": pt_fdb,
-                    "d": d_cand,
-                    "factors": fdb_factors,
-                }
-    except Exception:
-        pass
+    if allow_network:
+        try:
+            from ctf_toolkit.crypto.factordb import factordb_factor
+            fdb_factors = factordb_factor(n, timeout=4.0)
+            if fdb_factors and len(fdb_factors) >= 2:
+                phi_fdb = 1
+                for f_item in fdb_factors:
+                    phi_fdb *= (f_item - 1)
+                if gcd(e, phi_fdb) == 1:
+                    d_cand = modinv(e, phi_fdb)
+                    pt_fdb = int_to_bytes(pow(c, d_cand, n))
+                    return {
+                        "attack": "factordb_lookup",
+                        "observed_attack": "factordb_lookup",
+                        "plaintext": pt_fdb,
+                        "d": d_cand,
+                        "factors": fdb_factors,
+                    }
+        except Exception:
+            pass
 
     return {"attack": "unsolved", "plaintext": b""}

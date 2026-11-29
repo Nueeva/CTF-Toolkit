@@ -32,7 +32,19 @@ MAGIC = [
 ]
 
 B64_RE = re.compile(rb"(?:[A-Za-z0-9+/]{16,}={0,2})")
-HEX_RE = re.compile(rb"\b(?:[0-9a-fA-F]{2}){8,}\b")
+HEX_RE = re.compile(rb"(?<![0-9a-fA-F])(?:0[xX])?(?:[0-9a-fA-F]{2}){8,}(?![0-9a-fA-F])")
+_ASCII_RUN_RE = re.compile(rb"[\x20-\x7e]{6,}")
+
+_CAESAR_TABLES: dict[int, dict[int, int]] = {
+    shift: str.maketrans(
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
+        "abcdefghijklmnopqrstuvwxyz"[shift % 26 :]
+        + "abcdefghijklmnopqrstuvwxyz"[: shift % 26]
+        + "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[shift % 26 :]
+        + "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[: shift % 26],
+    )
+    for shift in (1, -1, 2, -2, 3, -3, 5, -5, 13, -13)
+}
 
 
 def carve_streams(data: bytes, limit: int = 8) -> list[tuple[str, bytes]]:
@@ -113,15 +125,34 @@ def expand_container(kind: str, blob: bytes, max_members: int = 40) -> list[tupl
     return out
 
 
-def transform_candidates(text: str) -> list[tuple[str, str]]:
+def _append_decoded_runs(out: list[tuple[str, str]], label: str, dec: bytes) -> None:
+    """Append decoded bytes when mostly printable, or extract embedded ASCII runs."""
+    try:
+        dec_txt = dec.decode("utf-8")
+    except UnicodeDecodeError:
+        dec_txt = dec.decode("latin-1")
+    if sum(c.isprintable() for c in dec_txt) / max(1, len(dec_txt)) > 0.85:
+        out.append((label, dec_txt))
+        return
+    # ABI/binary blobs often pad short strings with NUL bytes; keep readable runs.
+    runs = [m.decode("latin-1") for m in _ASCII_RUN_RE.findall(dec)]
+    if runs:
+        out.append((f"{label}_strings", "\n".join(runs)))
+
+
+def transform_candidates(text: str, max_len: int = 65536) -> list[tuple[str, str]]:
     """Every plausible reversible transform of a text blob."""
     out = [("raw", text)]
     stripped = text.strip()
     if not stripped:
         return out
+    if len(stripped) > max_len:
+        stripped = stripped[:max_len]
+
+    raw_bytes = stripped.encode("latin-1", errors="ignore")
 
     # base64 blocks
-    for m in B64_RE.finditer(stripped.encode("latin-1", "ignore")):
+    for m in B64_RE.finditer(raw_bytes):
         chunk = m.group(0)
         if len(chunk) % 4:
             chunk += b"=" * (-len(chunk) % 4)
@@ -129,32 +160,28 @@ def transform_candidates(text: str) -> list[tuple[str, str]]:
             dec = base64.b64decode(chunk, validate=False)
         except (binascii.Error, ValueError):
             continue
-        try:
-            dec_txt = dec.decode("utf-8")
-        except UnicodeDecodeError:
-            dec_txt = dec.decode("latin-1")
-        if sum(c.isprintable() for c in dec_txt) / max(1, len(dec_txt)) > 0.85:
-            out.append(("b64", dec_txt))
+        _append_decoded_runs(out, "b64", dec)
 
-    # hex strings
-    for m in HEX_RE.finditer(stripped.encode("latin-1", "ignore")):
+    # hex strings (supports optional 0x prefix such as EVM calldata/storage words)
+    for m in HEX_RE.finditer(raw_bytes):
         chunk = m.group(0)
+        if chunk.lower().startswith(b"0x"):
+            chunk = chunk[2:]
         try:
             dec = bytes.fromhex(chunk.decode())
-            dec_txt = dec.decode("latin-1")
         except ValueError:
             continue
-        if sum(c.isprintable() for c in dec_txt) / max(1, len(dec_txt)) > 0.85:
-            out.append(("hex", dec_txt))
+        _append_decoded_runs(out, "hex", dec)
 
-    # rot13 and single-byte caesar over the whole string
-    out.append(("rot13", _rot13(stripped)))
-    for shift in (1, -1, 2, -2, 3, -3, 5, -5, 13, -13):
-        out.append((f"caesar{shift}", _caesar(stripped, shift)))
+    # rot13 and single-byte caesar over the whole string (skip expensive sweeps on huge XML/blobs)
+    if len(stripped) <= 16384:
+        out.append(("rot13", _rot13(stripped)))
+        for shift in (1, -1, 2, -2, 3, -3, 5, -5):
+            out.append((f"caesar{shift}", _caesar(stripped, shift)))
 
     # base32 decode
     b32_clean = re.sub(r"[^A-Za-z2-7]", "", stripped).upper()
-    if len(b32_clean) >= 16:
+    if 16 <= len(b32_clean) <= 8192 and len(b32_clean) / max(1, len(stripped)) > 0.70:
         pad = (8 - len(b32_clean) % 8) % 8
         try:
             dec_b32 = base64.b32decode(b32_clean + "=" * pad).decode("latin-1")
@@ -179,6 +206,9 @@ def _rot13(s: str) -> str:
 
 
 def _caesar(s: str, shift: int) -> str:
+    table = _CAESAR_TABLES.get(shift)
+    if table is not None:
+        return s.translate(table)
     res = []
     for ch in s:
         if "a" <= ch <= "z":

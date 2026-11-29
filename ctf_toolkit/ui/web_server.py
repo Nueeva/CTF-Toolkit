@@ -297,9 +297,14 @@ class WorkbenchHTTPHandler(BaseHTTPRequestHandler):
 
         elif self.path == "/api/triage_file":
             try:
-                temp_path = Path("/tmp/uploaded_ctf_artifact.bin")
-                temp_path.write_bytes(body)
-                res = AutoTriageDispatcher.dispatch_file(temp_path)
+                import tempfile
+                with tempfile.NamedTemporaryFile(delete=False, suffix=".bin") as tf:
+                    tf.write(body)
+                    temp_path = Path(tf.name)
+                try:
+                    res = AutoTriageDispatcher.dispatch_file(temp_path)
+                finally:
+                    temp_path.unlink(missing_ok=True)
                 self._send_json({"success": True, "data": res})
             except Exception as e:
                 self._send_json({"success": False, "error": str(e)})
@@ -309,7 +314,8 @@ class WorkbenchHTTPHandler(BaseHTTPRequestHandler):
                 payload = json.loads(body.decode("utf-8")) if body else {}
                 raw_text = payload.get("text", "")
                 from ctf_toolkit.crypto.omni_solver import auto_solve_hub
-                res = auto_solve_hub(raw_text)
+                allow_net = raw_text.strip().lower().startswith(("http://", "https://"))
+                res = auto_solve_hub(raw_text, allow_network=allow_net)
                 self._send_json(res)
             except Exception as e:
                 self._send_json({"success": False, "error": str(e)})

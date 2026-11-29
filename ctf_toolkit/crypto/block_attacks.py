@@ -23,6 +23,13 @@ def cbc_bitflip_craft(
     return bytes(out)
 
 
+_ASCII_FIRST_BYTE_ORDER: tuple[int, ...] = tuple(
+    list(range(32, 127))
+    + [10, 13, 9]
+    + [b for b in range(256) if b not in set(range(32, 127)) | {10, 13, 9}]
+)
+
+
 def ecb_byte_at_a_time_recover(
     oracle_fn: Callable[[bytes], bytes],
     block_size: int = 16,
@@ -41,7 +48,7 @@ def ecb_byte_at_a_time_recover(
 
         target_block = oracle_fn(prefix)[block_start:block_end]
         found_byte: int | None = None
-        for b in range(256):
+        for b in _ASCII_FIRST_BYTE_ORDER:
             probe = prefix + bytes(recovered) + bytes([b])
             if oracle_fn(probe)[block_start:block_end] == target_block:
                 found_byte = b

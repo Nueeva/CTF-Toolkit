@@ -105,7 +105,7 @@ def identify_cipher_text(text: str) -> dict[str, Any]:
         res["likely_types"].append("ASCII85 / Adobe Base85")
     if re.fullmatch(r"[.\- /_\n]+", clean) and ("." in clean and "-" in clean):
         res["likely_types"].append("Morse Code")
-    if re.fullmatch(r"(?:\d{1,2}[ -/,\.]?)+", clean) and any(sep in clean for sep in ("-", " ", ",")):
+    if re.fullmatch(r"\d{1,2}(?:[- /,.]+\d{1,2})+", clean):
         res["likely_types"].append("A1Z26 / Number Positional")
 
     return res

@@ -225,6 +225,7 @@ def solve_crypto_task(desc: str) -> str | None:
     # 1.5 Normalize parameter formatting (= / : / JSON / hex / indexed names)
     # into canonical "name = value" lines so the regex branches below fire
     # regardless of how the challenge text was written.
+    _raw_desc = desc
     try:
         from ctf_toolkit.crypto.param_parse import canonical_prelude
         _prelude = canonical_prelude(desc)
@@ -1189,15 +1190,17 @@ def solve_crypto_task(desc: str) -> str | None:
             except Exception:
                 pass
 
-    # 3.5.3 Brainfuck interpreter
-    if "brainfuck" in desc.lower() and ("++" in desc or "--" in desc or ">>" in desc):
+    # 3.5.3 Brainfuck / Ook! interpreter (keyword OR raw esolang code)
+    stripped_desc = desc.strip()
+    is_raw_bf = bool(stripped_desc) and len(stripped_desc) >= 12 and re.fullmatch(r"[+\-<>.,\[\]\s]+", stripped_desc) and "." in stripped_desc
+    if is_raw_bf or ("brainfuck" in desc.lower() and ("++" in desc or "--" in desc or ">>" in desc)):
         bf_code = re.search(r"brainfuck:\s*([+\-<>.,\[\]\s]+)", desc)
         if not bf_code:
             bf_code = re.search(r"```[^\n]*\n([+\-<>.,\[\]\s]+)```", desc)
-        if bf_code:
+        raw_bf = bf_code.group(1).strip() if bf_code else (stripped_desc if is_raw_bf else "")
+        if raw_bf:
             try:
                 from ctf_toolkit.osint_misc.esolang import brainfuck_eval
-                raw_bf = bf_code.group(1).strip()
                 dec_bf = brainfuck_eval(raw_bf)
                 cand = extract_flag(dec_bf)
                 if not cand and "{" in dec_bf:
@@ -1206,6 +1209,19 @@ def solve_crypto_task(desc: str) -> str | None:
                     return cand
             except Exception:
                 pass
+
+    if "Ook." in desc and ("Ook?" in desc or "Ook!" in desc):
+        from ctf_toolkit.osint_misc.esolang import ook_eval
+        for variant in ("standard", "inverted"):
+            try:
+                dec_ook = ook_eval(desc, variant=variant)
+                cand = extract_flag(dec_ook)
+                if not cand and "{" in dec_ook and all(32 <= ord(ch) <= 126 or ch in "\r\n\t" for ch in dec_ook):
+                    cand = dec_ook.strip()
+                if cand:
+                    return cand
+            except Exception:
+                continue
 
     # 3.5.4 Octal numbers
     if "oktal" in desc.lower() or "octal" in desc.lower():
@@ -1264,7 +1280,7 @@ def solve_crypto_task(desc: str) -> str | None:
                 pass
 
         # 4.2 A1Z26 inside block
-        if re.fullmatch(r"(?:\d{1,2}[ -/,\.]?)+", clean_blk) and any(sep in clean_blk for sep in ("-", " ", ",")):
+        if re.fullmatch(r"\d{1,2}(?:[- /,.]+\d{1,2})+", clean_blk):
             try:
                 a_dec = a1z26_decode(clean_blk)
                 cand = accept_candidate(a_dec)
@@ -1279,8 +1295,8 @@ def solve_crypto_task(desc: str) -> str | None:
         if cand:
             return cand
 
-    # 5. Full text multi-layer peel
-    peeled_full = auto_decode_layers(desc.strip())
+    # 5. Full text multi-layer peel (use unnormalized raw challenge text)
+    peeled_full = auto_decode_layers(_raw_desc.strip())
     cand = extract_flag(peeled_full)
     if cand:
         return cand

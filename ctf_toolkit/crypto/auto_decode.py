@@ -14,6 +14,12 @@ def auto_decode_layers(data: bytes | str, max_layers: int = 8) -> bytes:
     """
     curr = data.encode("utf-8") if isinstance(data, str) else bytes(data)
 
+    # Strip single leading label header such as "cipher.txt:\n\n..."
+    head_text = curr.decode("utf-8", errors="ignore")
+    stripped_header = re.sub(r"^[A-Za-z0-9_.\-]+:\s*\n+", "", head_text.strip(), count=1)
+    if stripped_header and stripped_header != head_text.strip():
+        curr = stripped_header.encode("utf-8")
+
     for _ in range(max_layers):
         text = curr.decode("utf-8", errors="ignore").strip()
         if not text:
@@ -32,8 +38,28 @@ def auto_decode_layers(data: bytes | str, max_layers: int = 8) -> bytes:
             except Exception:
                 next_val = None
 
+        # 0.05 Check 7/8-bit binary ASCII tokens (e.g. "01000111 01000101 ...")
+        if next_val is None and re.fullmatch(r"[01\s]{14,}", text):
+            bin_tokens = text.split()
+            if (len(bin_tokens) >= 2 and all(len(tok) in (7, 8) for tok in bin_tokens)) or (
+                len(bin_tokens) == 1 and len(bin_tokens[0]) >= 16 and len(bin_tokens[0]) % 8 == 0
+            ):
+                try:
+                    from ctf_toolkit.crypto.encoding import binary_to_text
+                    cand_b = binary_to_text(text)
+                    if cand_b and all(32 <= ord(c) <= 126 or c in "\r\n\t" for c in cand_b):
+                        next_val = cand_b.encode("utf-8")
+                except Exception:
+                    next_val = None
+
+        # 0.08 Check space/comma-separated decimal ASCII codes (32..126)
+        if next_val is None and re.fullmatch(r"\d{2,3}(?:[\s,]+\d{2,3}){3,}", text):
+            nums = [int(tok) for tok in re.split(r"[\s,]+", text) if tok]
+            if all(32 <= n <= 126 or n in (9, 10, 13) for n in nums):
+                next_val = bytes(nums)
+
         # 0.1 Check A1Z26 / Number sequence (e.g. 3-20-6-1-12-19)
-        if next_val is None and re.fullmatch(r"(?:\d{1,2}[ -/,\.]?)+", text) and any(sep in text for sep in ("-", " ", ",")):
+        if next_val is None and re.fullmatch(r"\d{1,2}(?:[- /,.]+\d{1,2})+", text):
             try:
                 from ctf_toolkit.crypto.classical import a1z26_decode
                 cand_a = a1z26_decode(text)

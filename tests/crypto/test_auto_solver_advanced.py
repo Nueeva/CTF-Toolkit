@@ -323,3 +323,83 @@ def test_auto_solve_hnp_ecdsa():
     sol = solve_crypto_task(prompt)
     assert sol == f"GETSFLAG{{{d_priv}}}"
 
+
+def test_auto_solve_hub_offline_guard_and_evm_hex():
+    from ctf_toolkit.crypto.omni_solver import auto_solve_hub
+
+    # Offline guard: URLs inside OSINT/text must NOT trigger outbound web scans unless allow_network=True
+    osint_text = "Profile handle @fox_test URL https://192.0.2.1/profile"
+    res = auto_solve_hub(osint_text, allow_network=False)
+    assert not any("Web Scanner" in s for s in res.get("steps_taken", []))
+
+    # EVM 0x-prefixed ABI calldata flag extraction
+    calldata = "0xe12a6d75" + ("00" * 32) + b"GETSFLAG{evm_hex_ok}".hex() + ("00" * 12)
+    evm_res = auto_solve_hub(calldata, allow_network=False)
+    assert evm_res["flags_found"] and evm_res["flags_found"][0]["flag"] == "GETSFLAG{evm_hex_ok}"
+
+
+def test_auto_solve_raw_brainfuck_and_rsa_attack_key():
+    from ctf_toolkit.crypto.rsa_auto import solve_rsa_auto
+
+    # Raw Brainfuck without explicit 'brainfuck' keyword
+    bf = "".join("+" * ord(ch) + ".>" for ch in "FLAG{bf_raw}")
+    assert solve_crypto_task(bf) == "FLAG{bf_raw}"
+
+    # Consistent 'attack' key in solve_rsa_auto (ensure m < n)
+    p, q, e = 1000000007, 1000000009, 65537
+    n = p * q
+    m = int.from_bytes(b"FLAG{r}", "big")
+    c = pow(m, e, n)
+    rsa_res = solve_rsa_auto(n, e, c, allow_network=False)
+    assert rsa_res["attack"] in ("small_prime_factor", "fermat", "factor_cascade")
+    assert rsa_res["plaintext"] == b"FLAG{r}"
+
+
+def test_a1z26_and_binary_regex_no_redos():
+    import time
+    from ctf_toolkit.crypto.auto_decode import auto_decode_layers
+    from ctf_toolkit.crypto.cipher_id import identify_cipher_text
+    from ctf_toolkit.crypto.encoding import smart_decode
+
+    # Truncated binary string that previously triggered exponential ReDoS in (\d{1,2}[ -/,\.]?)+ and ([01]{7,8}\s*)+
+    adversarial_bin = "01000011 01010100 01111011 01110100 01101000 01100101 011100"
+    long_digits = "01" * 40 + " 99"
+    t0 = time.perf_counter()
+    for sample in (adversarial_bin, long_digits):
+        identify_cipher_text(sample)
+        auto_decode_layers(sample)
+        smart_decode(sample)
+        solve_crypto_task(sample)
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 2.0, f"Regex/solver took too long ({elapsed:.2f}s)"
+
+
+def test_auto_solve_labeled_morse_binary_decimal():
+    # Header-prefixed Morse, 8-bit binary, and decimal ASCII payloads
+    morse_doc = "cipher.txt:\n\n--. . - ... ..-. .-.. .- --. -.--. -- --- .-. ... . -.--.-"
+    bin_doc = "cipher.txt:\n\n" + " ".join(f"{ord(c):08b}" for c in "GETSFLAG{bin_ok}")
+    dec_doc = "cipher.txt:\n\n" + " ".join(str(ord(c)) for c in "GETSFLAG{dec_ok}")
+
+    assert solve_crypto_task(morse_doc) == "GETSFLAG{MORSE}"
+    assert solve_crypto_task(bin_doc) == "GETSFLAG{bin_ok}"
+    assert solve_crypto_task(dec_doc) == "GETSFLAG{dec_ok}"
+
+
+def test_auto_solve_ook_standard_and_inverted():
+    from ctf_toolkit.osint_misc.esolang import ook_eval
+
+    # Inverted Ook! encoding (Ook. Ook. = +, Ook! Ook. = .)
+    inv_src = " ".join(["Ook. Ook."] * ord("F") + ["Ook! Ook."] + ["Ook. Ook."] * (ord("L") - ord("F")) + ["Ook! Ook."])
+    assert ook_eval(inv_src, variant="inverted") == "FL"
+    inv_flag = " ".join(
+        (["Ook. Ook."] * ord("F") + ["Ook! Ook."])
+        + (["Ook. Ook."] * (ord("L") - ord("F")) + ["Ook! Ook."])
+        + (["Ook! Ook!"] * (ord("L") - ord("A")) + ["Ook! Ook."])
+        + (["Ook. Ook."] * (ord("G") - ord("A")) + ["Ook! Ook."])
+        + (["Ook. Ook."] * (ord("{") - ord("G")) + ["Ook! Ook."])
+        + (["Ook! Ook!"] * (ord("{") - ord("o")) + ["Ook! Ook."])
+        + (["Ook! Ook!"] * (ord("o") - ord("k")) + ["Ook! Ook."])
+        + (["Ook. Ook."] * (ord("}") - ord("k")) + ["Ook! Ook."])
+    )
+    assert solve_crypto_task(inv_flag) == "FLAG{ok}"
+

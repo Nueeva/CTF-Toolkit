@@ -173,12 +173,14 @@ def smart_decode(text: str) -> dict[str, str]:
     results: dict[str, str] = {}
     clean = text.strip()
 
-    # Binary
-    if re.fullmatch(r"([01]{7,8}\s*)+", clean):
-        try:
-            results["binary"] = binary_to_text(clean)
-        except Exception:
-            pass
+    # Binary (linear regex without ambiguous optional whitespace inside quantifier)
+    if re.fullmatch(r"[01\s]{7,}", clean) and (" " in clean or len(clean) % 8 == 0 or len(clean) % 7 == 0):
+        tokens = clean.split()
+        if all(len(tok) in (7, 8) for tok in tokens) or (len(tokens) == 1 and len(clean) >= 8):
+            try:
+                results["binary"] = binary_to_text(clean)
+            except Exception:
+                pass
 
     # Decimal codes
     if re.fullmatch(r"(\d{1,3}[\s,]+)+\d{1,3}", clean):
