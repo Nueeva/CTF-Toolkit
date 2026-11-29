@@ -203,6 +203,31 @@ def op_nibble_swap(data: Any, *args: str) -> bytes:
     return nibble_swap(raw)
 
 
+@register_op("b45d")
+@register_op("base45_decode")
+def op_b45d(data: Any, *args: str) -> bytes:
+    from ctf_toolkit.crypto.classical import base45_decode
+    text = (data.decode(errors="ignore") if isinstance(data, bytes) else str(data)).strip()
+    return base45_decode(text)
+
+
+@register_op("b58d")
+@register_op("base58_decode")
+def op_b58d(data: Any, *args: str) -> bytes:
+    from ctf_toolkit.crypto.classical import base58_decode
+    text = (data.decode(errors="ignore") if isinstance(data, bytes) else str(data)).strip()
+    return base58_decode(text)
+
+
+@register_op("uud")
+@register_op("uudecode")
+def op_uud(data: Any, *args: str) -> bytes:
+    import binascii
+    text = data.decode(errors="ignore") if isinstance(data, bytes) else str(data)
+    lines = [ln for ln in text.splitlines() if ln and not ln.startswith("begin ") and ln.strip() not in ("`", "end")]
+    return b"".join(binascii.a2b_uu(ln.rstrip("\r\n")) for ln in lines)
+
+
 class RecipePipeline:
     """CyberChef-style recipe chaining pipeline engine."""
 

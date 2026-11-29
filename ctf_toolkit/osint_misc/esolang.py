@@ -238,6 +238,111 @@ def eval_stack_vm(code: str) -> str:
 
 
 
+def befunge93_eval(source: str, input_str: str = "", max_steps: int = 100_000) -> str:
+    """Execute a 2D Befunge-93 playfield program and return its standard output."""
+    lines = [ln.rstrip("\r\n") for ln in source.splitlines()]
+    if not lines:
+        return ""
+    height = max(25, len(lines))
+    width = max(80, max((len(ln) for ln in lines), default=0))
+    grid: list[list[str]] = [[" "] * width for _ in range(height)]
+    for y, ln in enumerate(lines):
+        for x, ch in enumerate(ln):
+            grid[y][x] = ch
+
+    stack: list[int] = []
+    output: list[str] = []
+    x, y = 0, 0
+    dx, dy = 1, 0
+    string_mode = False
+    in_idx = 0
+
+    def _pop() -> int:
+        return stack.pop() if stack else 0
+
+    for _ in range(max_steps):
+        ch = grid[y][x]
+        if string_mode:
+            if ch == '"':
+                string_mode = False
+            else:
+                stack.append(ord(ch))
+        else:
+            if ch == "@":
+                break
+            if ch == '"':
+                string_mode = True
+            elif "0" <= ch <= "9":
+                stack.append(int(ch))
+            elif ch == ">":
+                dx, dy = 1, 0
+            elif ch == "<":
+                dx, dy = -1, 0
+            elif ch == "^":
+                dx, dy = 0, -1
+            elif ch == "v":
+                dx, dy = 0, 1
+            elif ch == "_":
+                dx, dy = (-1, 0) if _pop() else (1, 0)
+            elif ch == "|":
+                dx, dy = (0, -1) if _pop() else (0, 1)
+            elif ch == "?":
+                dx, dy = 1, 0
+            elif ch == "#":
+                x = (x + dx) % width
+                y = (y + dy) % height
+            elif ch == ":":
+                v = stack[-1] if stack else 0
+                stack.append(v)
+            elif ch == "\\":
+                b, a = _pop(), _pop()
+                stack.extend([b, a])
+            elif ch == "$":
+                _pop()
+            elif ch == ".":
+                output.append(str(_pop()) + " ")
+            elif ch == ",":
+                output.append(chr(_pop() & 0xFF))
+            elif ch == "+":
+                b, a = _pop(), _pop()
+                stack.append(a + b)
+            elif ch == "-":
+                b, a = _pop(), _pop()
+                stack.append(a - b)
+            elif ch == "*":
+                b, a = _pop(), _pop()
+                stack.append(a * b)
+            elif ch == "/":
+                b, a = _pop(), _pop()
+                stack.append(a // b if b else 0)
+            elif ch == "%":
+                b, a = _pop(), _pop()
+                stack.append(a % b if b else 0)
+            elif ch == "!":
+                stack.append(0 if _pop() else 1)
+            elif ch == "`":
+                b, a = _pop(), _pop()
+                stack.append(1 if a > b else 0)
+            elif ch == "p":
+                py, px, val = _pop(), _pop(), _pop()
+                if 0 <= px < width and 0 <= py < height:
+                    grid[py][px] = chr(val & 0xFF)
+            elif ch == "g":
+                gy, gx = _pop(), _pop()
+                stack.append(ord(grid[gy][gx]) if 0 <= gx < width and 0 <= gy < height else 0)
+            elif ch == "~":
+                if in_idx < len(input_str):
+                    stack.append(ord(input_str[in_idx]))
+                    in_idx += 1
+                else:
+                    stack.append(-1)
+
+        x = (x + dx) % width
+        y = (y + dy) % height
+
+    return "".join(output)
+
+
 def befunge_extract_strings(grid_text: str) -> str:
     """Extract string literals pushed onto the Befunge-93 2D playfield stack (LIFO pop order)."""
     lines = [line.rstrip("\r\n") for line in grid_text.splitlines() if line.strip()]

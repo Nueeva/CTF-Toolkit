@@ -403,3 +403,67 @@ def test_auto_solve_ook_standard_and_inverted():
     )
     assert solve_crypto_task(inv_flag) == "FLAG{ok}"
 
+
+def test_auto_solve_modern_block_fernet_classical_and_encodings():
+    import base64
+    from Crypto.Cipher import AES, DES
+    from Crypto.Util import Counter
+    from Crypto.Util.Padding import pad
+    from cryptography.fernet import Fernet
+    from ctf_toolkit.crypto.classical import autokey_encrypt, base45_encode, gronsfeld_encrypt
+    from ctf_toolkit.utils.flag_manager import get_flag_manager
+
+    # 1. Fernet decryption
+    fkey = Fernet.generate_key()
+    ftok = Fernet(fkey).encrypt(b"GETSFLAG{fernet_ok}").decode()
+    assert solve_crypto_task(f"key   = {fkey.decode()}\ntoken = {ftok}") == "GETSFLAG{fernet_ok}"
+
+    # 2. AES-CTR without explicit 'aes-ctr' string (prefix 64-bit nonce)
+    k_ctr = b"\x01" * 16
+    nonce8 = b"\x02" * 8
+    ctr_ct = AES.new(k_ctr, AES.MODE_CTR, counter=Counter.new(64, prefix=nonce8, initial_value=1, little_endian=False)).encrypt(
+        b"GETSFLAG{ctr_ok}"
+    )
+    assert solve_crypto_task(
+        f"key(hex)={k_ctr.hex()}\nnonce(hex)={nonce8.hex()} (prefix 64-bit counter)\nct(hex)={ctr_ct.hex()}"
+    ) == "GETSFLAG{ctr_ok}"
+
+    # 3. AES-GCM detected via tag(hex) + nonce(hex) without explicit mode string
+    k_gcm = b"\x03" * 16
+    nonce12 = b"\x04" * 12
+    c_g = AES.new(k_gcm, AES.MODE_GCM, nonce=nonce12)
+    ct_gcm, tag_gcm = c_g.encrypt_and_digest(b"GETSFLAG{gcm_ok}")
+    assert solve_crypto_task(
+        f"key(hex)={k_gcm.hex()}\nnonce(hex)={nonce12.hex()}\nct(hex)={ct_gcm.hex()}\ntag(hex)={tag_gcm.hex()}"
+    ) == "GETSFLAG{gcm_ok}"
+
+    # 4. Legacy DES-ECB
+    k_des = b"12345678"
+    ct_des = DES.new(k_des, DES.MODE_ECB).encrypt(pad(b"GETSFLAG{des_ok}", 8))
+    assert solve_crypto_task(
+        f"key(hex)={k_des.hex()}\nmode=DES-ECB (PKCS7)\nct(hex)={ct_des.hex()}"
+    ) == "GETSFLAG{des_ok}"
+
+    # 5. Vigenere autokey (must not collide with standard repeating Vigenere)
+    ak_ct = autokey_encrypt("vigenereautokeyplain", "FLAG")
+    assert solve_crypto_task(f"ciphertext: {ak_ct}\nprimer key: FLAG\n(Vigenère autokey)") == "vigenereautokeyplain"
+
+    # 6. Gronsfeld & Polybius 5x5 & repeating XOR Indonesian crib
+    gf_ct = gronsfeld_encrypt("gronsfeldtest", "31415")
+    assert solve_crypto_task(f"ciphertext: {gf_ct}\nkey digits: 31415\n(Gronsfeld)") == "gronsfeldtest"
+    assert solve_crypto_task("ciphertext: 35 34 31 54 12 24 45 43\n(Polybius 5x5, I=J)") == "polybius"
+    xor_ct = bytes(b ^ ord("K") for b in b"GETSFLAG{xor_ok}")
+    assert solve_crypto_task(f"ct(hex) = {xor_ct.hex()}\nhint: kunci berulang pendek") == "GETSFLAG{xor_ok}"
+
+    # 7. Base45, RFC1924 Base85, bare Ascii85, Morse '/', single-line label, and binary CT{} filter
+    b45_s = base45_encode(b"GETSFLAG{b45_ok}")
+    b85_s = base64.b85encode(b"x=GETSFLAG{b85_ok}").decode()
+    a85_s = base64.a85encode(b"x=GETSFLAG{a85_ok}", adobe=False).decode()
+    assert solve_crypto_task(f"base45: {b45_s}") == "GETSFLAG{b45_ok}"
+    assert solve_crypto_task(b85_s) == "GETSFLAG{b85_ok}"
+    assert solve_crypto_task(a85_s) == "GETSFLAG{a85_ok}"
+    assert solve_crypto_task("ciphertext: --/---/.-./.../.\n(Morse, pemisah '/')") == "MORSE"
+    assert solve_crypto_task("resi: 71 69 84 83 70 76 65 71 123 111 107 125") == "GETSFLAG{ok}"
+    assert get_flag_manager().extract_flags("noise ct{bad\x00\x1ectrl} text struct{x=1}") == []
+
+

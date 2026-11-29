@@ -249,10 +249,10 @@ def solve_specialized_crypto(desc: str) -> str | None:
             except Exception:
                 pass
 
-    # 11. Parameterized Vigenere (ciphertext + key)
-    if "vigenère" in desc_low or "vigenere" in desc_low:
+    # 11. Parameterized Vigenere (ciphertext + key) — exclude Autokey/primer challenges
+    if ("vigenère" in desc_low or "vigenere" in desc_low) and "autokey" not in desc_low and "kunci otomatis" not in desc_low:
         ct_v = re.search(r"ciphertext:\s*([a-zA-Z_{}]+)", desc)
-        k_v = re.search(r"key:\s*([a-zA-Z]+)", desc)
+        k_v = re.search(r"(?<!primer\s)key:\s*([a-zA-Z]+)", desc)
         if ct_v and k_v:
             try:
                 from ctf_toolkit.crypto.classical import vigenere_decrypt

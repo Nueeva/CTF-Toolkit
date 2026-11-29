@@ -55,13 +55,16 @@ REVERSE_MORSE: dict[str, str] = {val: key for key, val in MORSE_CODE_DICT.items(
 
 
 def morse_decode(morse_text: str) -> str:
-    """Decode Morse code string where letters are space-separated and words by '/' or double spaces."""
+    """Decode Morse code string where letters are space- or '/'-separated and words by ' / '."""
     cleaned = morse_text.strip()
     words = cleaned.split(" / ") if " / " in cleaned else [cleaned]
     decoded_words: list[str] = []
 
     for word in words:
-        tokens = word.split()
+        if "/" in word and " " not in word.strip():
+            tokens = [tok for tok in word.split("/") if tok]
+        else:
+            tokens = word.split()
         chars = [REVERSE_MORSE.get(tok, f"[{tok}]") for tok in tokens if tok]
         decoded_words.append("".join(chars))
 

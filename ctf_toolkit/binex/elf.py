@@ -115,6 +115,55 @@ def parse_elf(path: str) -> dict[str, object]:
     elif relro:
         relro_state = "Partial RELRO"
 
+    sections: list[dict[str, object]] = []
+    try:
+        if bits == 64 and len(data) >= 64:
+            e_shoff = struct.unpack_from(_fmt(endian, "Q"), data, 40)[0]
+            e_shentsize, e_shnum, e_shstrndx = struct.unpack_from(_fmt(endian, "HHH"), data, 58)
+            sh_name_fmt, sh_hdr_fmt = "I", "IIQQQQ"
+        elif bits == 32 and len(data) >= 52:
+            e_shoff = struct.unpack_from(_fmt(endian, "I"), data, 32)[0]
+            e_shentsize, e_shnum, e_shstrndx = struct.unpack_from(_fmt(endian, "HHH"), data, 46)
+            sh_name_fmt, sh_hdr_fmt = "I", "IIIIII"
+        else:
+            e_shoff, e_shentsize, e_shnum, e_shstrndx = 0, 0, 0, 0
+            sh_hdr_fmt = ""
+
+        if (
+            e_shoff > 0
+            and e_shentsize >= 28
+            and e_shnum > 0
+            and e_shoff + e_shnum * e_shentsize <= len(data)
+        ):
+            shstr = b""
+            if e_shstrndx < e_shnum:
+                str_off = e_shoff + e_shstrndx * e_shentsize
+                _, _, _, _, str_data_off, str_data_sz = struct.unpack_from(_fmt(endian, sh_hdr_fmt), data, str_off)
+                if str_data_off + str_data_sz <= len(data):
+                    shstr = data[str_data_off : str_data_off + str_data_sz]
+            for s_idx in range(e_shnum):
+                s_base = e_shoff + s_idx * e_shentsize
+                sh_name, sh_type, sh_flags, sh_addr, sh_off, sh_sz = struct.unpack_from(
+                    _fmt(endian, sh_hdr_fmt), data, s_base
+                )
+                name = ""
+                if shstr and sh_name < len(shstr):
+                    end_z = shstr.find(b"\x00", sh_name)
+                    if end_z != -1:
+                        name = shstr[sh_name:end_z].decode("latin-1", errors="ignore")
+                sections.append(
+                    {
+                        "name": name,
+                        "type": sh_type,
+                        "flags": sh_flags,
+                        "addr": sh_addr,
+                        "offset": sh_off,
+                        "size": sh_sz,
+                    }
+                )
+    except Exception:
+        sections = []
+
     return {
         "is_elf": True,
         "bits": bits,
@@ -126,4 +175,5 @@ def parse_elf(path: str) -> dict[str, object]:
         "relro": relro_state,
         "canary": canary,
         "canary_heuristic": canary,
+        "sections": sections,
     }

@@ -125,6 +125,14 @@ class IntelligentFlagManager:
         for name, prio, regex in self._compiled_regexes:
             for m in regex.finditer(text):
                 span = m.span()
+                matched = m.group(0)
+                # Reject random binary false positives containing control chars
+                if any(ord(ch) < 32 or ord(ch) == 127 for ch in matched):
+                    continue
+                # Avoid matching 2-char prefixes (e.g. CT{) inside random words like "struct{..."
+                prefix_len = matched.find("{")
+                if 0 < prefix_len <= 2 and span[0] > 0 and text[span[0] - 1].isalnum():
+                    continue
                 # Check overlapping spans to prevent duplicate captures with lower priority
                 if any(s[0] <= span[0] and span[1] <= s[1] for s in seen_spans):
                     continue
@@ -132,7 +140,7 @@ class IntelligentFlagManager:
                 discovered.append({
                     "template": name,
                     "priority": prio,
-                    "flag": m.group(0),
+                    "flag": matched,
                     "start": span[0],
                     "end": span[1],
                 })

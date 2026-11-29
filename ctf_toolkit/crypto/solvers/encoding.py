@@ -40,9 +40,16 @@ def _layer_once(text: str) -> list[tuple[str, str]]:
             candidates.append(("base32", base64.b32decode(padded).decode("latin-1")))
         except (binascii.Error, ValueError):
             pass
-    if re.fullmatch(r"[!-u\s]{8,}", stripped):
+    if re.fullmatch(r"[0-9A-Za-z!#$%&()*+\-;<=>?@^_`{|}~\s]{8,}", stripped):
+        compact = re.sub(r"\s+", "", stripped)
         try:
-            candidates.append(("base85", base64.a85decode(re.sub(r"\s+", "", stripped)).decode("latin-1")))
+            candidates.append(("base85_rfc", base64.b85decode(compact).decode("latin-1")))
+        except (binascii.Error, ValueError):
+            pass
+    if re.fullmatch(r"[!-u\s]{8,}", stripped) or (stripped.startswith("<~") and stripped.endswith("~>")):
+        compact = re.sub(r"\s+", "", stripped)
+        try:
+            candidates.append(("ascii85", base64.a85decode(compact, adobe=compact.startswith("<~")).decode("latin-1")))
         except (binascii.Error, ValueError):
             pass
     if "%" in stripped:

@@ -16,7 +16,7 @@ import re
 import struct
 from typing import Any
 
-from Crypto.Cipher import AES, ARC4, Blowfish, ChaCha20, DES3, Salsa20
+from Crypto.Cipher import AES, ARC4, Blowfish, ChaCha20, DES, DES3, Salsa20
 from Crypto.Util.Padding import unpad
 
 from ctf_toolkit.utils.math import crt, egcd, integer_nthroot, modinv
@@ -96,6 +96,28 @@ def decrypt_3des_cbc(ct: bytes, key: bytes, iv: bytes) -> bytes:
         return unpad(pt, DES3.block_size)
     except Exception:
         return pt
+
+
+def decrypt_des_ecb(ct: bytes, key: bytes, unpad_data: bool = True) -> bytes:
+    cipher = DES.new(key, DES.MODE_ECB)
+    pt = cipher.decrypt(ct)
+    if unpad_data:
+        try:
+            return unpad(pt, DES.block_size)
+        except Exception:
+            return pt
+    return pt
+
+
+def decrypt_des_cbc(ct: bytes, key: bytes, iv: bytes, unpad_data: bool = True) -> bytes:
+    cipher = DES.new(key, DES.MODE_CBC, iv=iv)
+    pt = cipher.decrypt(ct)
+    if unpad_data:
+        try:
+            return unpad(pt, DES.block_size)
+        except Exception:
+            return pt
+    return pt
 
 
 def decrypt_blowfish_ecb(ct: bytes, key: bytes) -> bytes:

@@ -48,8 +48,9 @@ class AutoTriageDispatcher:
             "ioc": triage_rep.ioc,
         }
 
-        # Check for immediate flags in raw data
-        flags = get_flag_manager().extract_flags(data)
+        # Check for immediate flags in raw data (cap multi-MB ELF scan to avoid multi-second decoding overhead)
+        flag_scan_slice = data[:262144] if (data.startswith(b"\x7fELF") and len(data) > 524288) else data
+        flags = get_flag_manager().extract_flags(flag_scan_slice)
         if flags:
             res["flags_found"].extend([f["flag"] for f in flags])
 
@@ -63,18 +64,33 @@ class AutoTriageDispatcher:
         is_office = ext in (".docx", ".xlsx", ".docm", ".xlsm", ".pdf") or (data.startswith(b"PK\x03\x04") and (b"word/" in data or b"xl/" in data)) or data.startswith(b"%PDF")
         is_audio = ext in (".wav", ".mp3", ".flac") or data.startswith((b"RIFF", b"ID3"))
         is_elf = ext in (".elf", "", ".bin") and data.startswith(b"\x7fELF")
+        is_class = ext == ".class" or data.startswith(b"\xca\xfe\xba\xbe")
+        is_script = ext in (".py", ".js", ".sh", ".bash", ".pl", ".tcl", ".rb", ".php")
+        is_sqlite = ext in (".db", ".sqlite", ".sqlite3") or data.startswith(b"SQLite format 3\x00")
+        is_struct_bin = is_sqlite or ext in (".msgpack", ".cbor", ".pb", ".der", ".plist", ".bplist")
+        is_blockchain = ext in (".sol", ".hex") or (
+            ext == ".json" and (b'"storage"' in data[:4096] or b'"0x' in data[:4096])
+        )
 
         # --- Handler A: JPEG Forensic Specialist ---
         if is_jpeg:
             res["dispatched_specialists"].append("JPEG_Specialist")
             try:
                 from ctf_toolkit.forensics.jpeg_tools import extract_jpeg_comments, repair_jpeg_header
+                from ctf_toolkit.forensics.image_channels import decode_qr_image
                 comments = extract_jpeg_comments(data)
                 res["extracted_findings"]["jpeg_comments"] = comments
                 for c in comments:
                     fl = get_flag_manager().extract_flags(c)
                     if fl:
                         res["flags_found"].extend([f["flag"] for f in fl])
+                qr_vals = decode_qr_image(data)
+                if qr_vals:
+                    res["extracted_findings"]["qr_decoded"] = qr_vals
+                    for qv in qr_vals:
+                        qfl = get_flag_manager().extract_flags(qv)
+                        if qfl:
+                            res["flags_found"].extend([f["flag"] for f in qfl])
             except Exception as e:
                 res["extracted_findings"]["jpeg_error"] = str(e)
 
@@ -83,36 +99,65 @@ class AutoTriageDispatcher:
             res["dispatched_specialists"].append("PNG_Specialist")
             try:
                 from ctf_toolkit.forensics.png_tools import extract_png_text_chunks
-                from ctf_toolkit.forensics.image_channels import extract_png_trailing_bytes
+                from ctf_toolkit.forensics.image_channels import decode_qr_image, extract_png_trailing_bytes
                 from ctf_toolkit.forensics.image_stego import extract_all_bit_planes
-                from ctf_toolkit.forensics.carve import transform_candidates
+                from ctf_toolkit.forensics.carve import _ASCII_RUN_RE, transform_candidates
                 chunks = extract_png_text_chunks(data)
                 trailing = extract_png_trailing_bytes(data)
                 res["extracted_findings"]["png_text_chunks"] = chunks
+                if isinstance(chunks, dict):
+                    for chunk_val in chunks.values():
+                        cfl = get_flag_manager().extract_flags(str(chunk_val))
+                        if cfl:
+                            res["flags_found"].extend([f["flag"] for f in cfl])
                 if trailing:
                     res["extracted_findings"]["png_trailing_bytes_size"] = len(trailing)
                     tr_fl = get_flag_manager().extract_flags(trailing)
                     if tr_fl:
                         res["flags_found"].extend([f["flag"] for f in tr_fl])
 
-                # Exhaustive bit-plane and channel extraction (R0..R7, G0..G7, B0..B7, A0..A7, interleaved)
-                planes = extract_all_bit_planes(data)
-                for pname, pdata in planes.items():
-                    pfl = get_flag_manager().extract_flags(pdata[:4096])
-                    if pfl:
-                        res["flags_found"].extend([f["flag"] for f in pfl])
-                    # Try transforms (Base64, Hex, Base32) on bit-plane bytes
-                    ptext = pdata[:2048].decode("latin-1", errors="ignore")
-                    for tname, tval in transform_candidates(ptext):
-                        tfl = get_flag_manager().extract_flags(tval)
-                        if tfl:
-                            res["flags_found"].extend([f["flag"] for f in tfl])
-                    # Try single-byte XOR brute on active bit-planes
-                    for k in (90, 170):
-                        xored = bytes(b ^ k for b in pdata[:128])
-                        x_fl = get_flag_manager().extract_flags(xored)
-                        if x_fl:
-                            res["flags_found"].extend([f["flag"] for f in x_fl])
+                # Decode embedded/tilted/tight/split-channel QR codes only when dimensions can hold >=21x21 QR
+                import struct as _struct
+                png_w, png_h = (0, 0)
+                if len(data) >= 24 and data[12:16] == b"IHDR":
+                    png_w, png_h = _struct.unpack_from(">II", data, 16)
+                if png_w == 0 or min(png_w, png_h) >= 21:
+                    qr_vals = decode_qr_image(data)
+                    if qr_vals:
+                        res["extracted_findings"]["qr_decoded"] = qr_vals
+                        for qv in qr_vals:
+                            qfl = get_flag_manager().extract_flags(qv)
+                            if qfl:
+                                res["flags_found"].extend([f["flag"] for f in qfl])
+
+                if not res["flags_found"]:
+                    # Exhaustive bit-plane and channel extraction (RGB, direct channels, strips, R0..A7)
+                    planes = extract_all_bit_planes(data)
+                    for pname, pdata in planes.items():
+                        pfl = get_flag_manager().extract_flags(pdata[:8192])
+                        if pfl:
+                            res["flags_found"].extend([f["flag"] for f in pfl])
+                            break
+                        # Skip regex transform sweeps on binary noise planes without printable ASCII runs
+                        sample = pdata[:2048]
+                        if _ASCII_RUN_RE.search(sample):
+                            ptext = sample.decode("latin-1", errors="ignore")
+                            for _tname, tval in transform_candidates(ptext):
+                                tfl = get_flag_manager().extract_flags(tval)
+                                if tfl:
+                                    res["flags_found"].extend([f["flag"] for f in tfl])
+                                    break
+                        if res["flags_found"]:
+                            break
+                        if pname.endswith(("0", "1", "2", "3")):
+                            for k in (90, 170):
+                                xored = bytes(b ^ k for b in pdata[:128])
+                                x_fl = get_flag_manager().extract_flags(xored)
+                                if x_fl:
+                                    res["flags_found"].extend([f["flag"] for f in x_fl])
+                                    break
+                        if res["flags_found"]:
+                            break
             except Exception as e:
                 res["extracted_findings"]["png_error"] = str(e)
 
@@ -274,16 +319,33 @@ class AutoTriageDispatcher:
             except Exception as e:
                 res["extracted_findings"]["audio_error"] = str(e)
 
-        # --- Handler I: ELF & Binary Triage Specialist (Checksec / Pwn) ---
+        # --- Handler I: ELF & Binary Triage Specialist (Checksec / Stack Strings / Static Reversing) ---
         if is_elf:
             res["dispatched_specialists"].append("ELF_Pwn_Specialist")
             try:
                 from ctf_toolkit.pwn.checksec import checksec, generate_pwntools_script
+                from ctf_toolkit.reversing.stack_strings import _solve_elf_static_flags
                 sec_info = checksec(data)
                 res["extracted_findings"]["elf_checksec"] = sec_info
                 res["extracted_findings"]["pwntools_template"] = generate_pwntools_script(sec_info, binary_name=fname)
+                elf_flags = _solve_elf_static_flags(data, get_flag_manager().extract_flags)
+                if elf_flags:
+                    res["flags_found"].extend(elf_flags)
             except Exception as e:
                 res["extracted_findings"]["elf_error"] = str(e)
+
+        # --- Handler I2: Script & JVM Class Deobfuscation Specialist ---
+        if is_class or is_script:
+            res["dispatched_specialists"].append("Script_Reversing_Specialist")
+            try:
+                from ctf_toolkit.reversing.transforms import deobfuscate_script_source, extract_java_class_strings
+                cands = extract_java_class_strings(data) if is_class else deobfuscate_script_source(data.decode("utf-8", errors="ignore"))
+                for cand in cands:
+                    cfl = get_flag_manager().extract_flags(cand)
+                    if cfl:
+                        res["flags_found"].extend([f["flag"] for f in cfl])
+            except Exception as e:
+                res["extracted_findings"]["script_reversing_error"] = str(e)
 
         # --- Handler J: PYC Bytecode Constants Specialist ---
         if ext == ".pyc":
@@ -299,8 +361,78 @@ class AutoTriageDispatcher:
             except Exception as e:
                 res["extracted_findings"]["pyc_error"] = str(e)
 
+        # --- Handler J2: Structured Binary & SQLite Specialist ---
+        if is_struct_bin:
+            res["dispatched_specialists"].append("Structured_Binary_Specialist")
+            try:
+                sb_texts: list[str] = []
+                if is_sqlite:
+                    import sqlite3
+                    from contextlib import closing
+                    with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as conn:
+                        cur = conn.cursor()
+                        tables = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
+                        for tbl in tables[:32]:
+                            rows = cur.execute(f'SELECT * FROM "{tbl.replace(chr(34), "")}" LIMIT 200').fetchall()
+                            for row in rows:
+                                sb_texts.append(" ".join(str(cell) for cell in row if cell is not None))
+                else:
+                    from ctf_toolkit.osint_misc.binary_formats import (
+                        decode_cbor_raw,
+                        decode_msgpack_raw,
+                        decode_protobuf_raw,
+                        parse_asn1_der_strings,
+                        parse_bplist_strings,
+                    )
+                    if ext == ".msgpack":
+                        sb_texts.append(str(decode_msgpack_raw(data)))
+                    elif ext == ".cbor":
+                        sb_texts.append(str(decode_cbor_raw(data)))
+                    elif ext == ".pb":
+                        sb_texts.append(str(decode_protobuf_raw(data)))
+                    elif ext == ".der":
+                        sb_texts.extend(parse_asn1_der_strings(data))
+                    elif ext in (".plist", ".bplist"):
+                        sb_texts.extend(parse_bplist_strings(data))
+                for txt_item in sb_texts:
+                    sfl = get_flag_manager().extract_flags(txt_item)
+                    if sfl:
+                        res["flags_found"].extend([f["flag"] for f in sfl])
+            except Exception as e:
+                res["extracted_findings"]["struct_bin_error"] = str(e)
+
+        # --- Handler J3: Blockchain EVM & Solidity Storage Specialist ---
+        if is_blockchain:
+            res["dispatched_specialists"].append("Blockchain_EVM_Specialist")
+            try:
+                import re as _re
+                from ctf_toolkit.blockchain.storage import decode_storage_slot_string
+                txt_bc = data.decode("utf-8", errors="ignore")
+                for hx_m in _re.finditer(r"0x([0-9a-fA-F]{16,256})", txt_bc):
+                    hx_val = hx_m.group(1)
+                    if len(hx_val) % 2 == 0:
+                        raw_b = bytes.fromhex(hx_val)
+                        bfl = get_flag_manager().extract_flags(raw_b)
+                        if bfl:
+                            res["flags_found"].extend([f["flag"] for f in bfl])
+                        if len(hx_val) == 64:
+                            slot_s = decode_storage_slot_string("0x" + hx_val)
+                            if slot_s:
+                                sfl = get_flag_manager().extract_flags(slot_s)
+                                if sfl:
+                                    res["flags_found"].extend([f["flag"] for f in sfl])
+                # Also extract from sibling storage/bytecode dump when inspecting a standalone .sol file
+                if ext == ".sol" and not res["flags_found"]:
+                    for sib_name in ("storage_dump.json", "runtime.hex", "calldata.txt"):
+                        sib = path.parent / sib_name
+                        if sib.is_file() and sib != path:
+                            sib_res = AutoTriageDispatcher.dispatch_file(sib)
+                            res["flags_found"].extend(sib_res.get("flags_found", []))
+            except Exception as e:
+                res["extracted_findings"]["blockchain_error"] = str(e)
+
         # --- Handler K: Raw Compressed / Esolang / Text Artifact Specialist ---
-        if not is_office and not is_png and not is_jpeg and not is_gif and not is_pcap and not is_zip and not is_elf:
+        if not is_office and not is_png and not is_jpeg and not is_gif and not is_pcap and not is_zip and not is_elf and not is_class:
             try:
                 from ctf_toolkit.forensics.carve import decompress_any
                 decompressed = decompress_any(data)
@@ -311,13 +443,39 @@ class AutoTriageDispatcher:
                         res["flags_found"].extend([f["flag"] for f in dfl])
             except Exception:
                 pass
-            if ext in (".bf", ".ook", ".txt", ".uu", ".qp", ".b32", ".b58", ".a85", ".b85", ".hex", ".json", ".ns", ".bencode", ".torrent") or len(data) <= 16384:
+            if ext in (
+                ".bf", ".ook", ".bf93", ".ws", ".df", ".txt", ".uu", ".qp", ".b32", ".b45", ".b58",
+                ".a85", ".b85", ".hex", ".json", ".ns", ".bencode", ".torrent", ".eml", ".html",
+                ".xml", ".toml", ".yaml", ".yml", ".csv", ".jsonl", ".re",
+            ) or len(data) <= 16384:
                 try:
                     from ctf_toolkit.utils.ctf_auto_solver import solve_challenge_text
                     text_sample = data.decode("utf-8", errors="ignore")
-                    if text_sample.strip():
+                    if ext == ".bf93":
+                        from ctf_toolkit.osint_misc.esolang import befunge93_eval, befunge_extract_strings
+                        out_bf = befunge93_eval(text_sample) or befunge_extract_strings(text_sample)
+                        if out_bf:
+                            res["dispatched_specialists"].append("Esolang_Specialist")
+                            res["extracted_findings"]["decoded_text"] = out_bf
+                            res["flags_found"].extend([f["flag"] for f in get_flag_manager().extract_flags(out_bf)])
+                    elif ext == ".ws":
+                        from ctf_toolkit.osint_misc.esolang import whitespace_eval
+                        out_ws = whitespace_eval(text_sample)
+                        if out_ws:
+                            res["dispatched_specialists"].append("Esolang_Specialist")
+                            res["extracted_findings"]["decoded_text"] = out_ws
+                            res["flags_found"].extend([f["flag"] for f in get_flag_manager().extract_flags(out_ws)])
+                    elif ext == ".df":
+                        from ctf_toolkit.osint_misc.esolang import deadfish_eval
+                        out_df = deadfish_eval(text_sample)
+                        if out_df:
+                            res["dispatched_specialists"].append("Esolang_Specialist")
+                            res["extracted_findings"]["decoded_text"] = out_df
+                            res["flags_found"].extend([f["flag"] for f in get_flag_manager().extract_flags(out_df)])
+                    elif text_sample.strip():
                         solved_txt = solve_challenge_text(text_sample)
                         if solved_txt:
+                            res["extracted_findings"]["decoded_text"] = solved_txt
                             s_fl = get_flag_manager().extract_flags(solved_txt)
                             if s_fl:
                                 res["dispatched_specialists"].append("Text_AutoSolver_Specialist")
@@ -326,8 +484,8 @@ class AutoTriageDispatcher:
                     pass
 
         # --- Handler H: Universal Carve & Transform Pass ---
-        # Skip expensive recursive re-carving on Office docs when Document_Specialist already extracted flags.
-        if is_office and res["flags_found"]:
+        # Skip expensive recursive re-carving when format specialists already extracted confirmed flags.
+        if (is_office or is_elf or is_png or is_blockchain or is_struct_bin or is_class or is_script) and res["flags_found"]:
             res["flags_found"] = list(dict.fromkeys(res["flags_found"]))
             return res
 

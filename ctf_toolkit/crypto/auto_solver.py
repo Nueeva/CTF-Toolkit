@@ -137,23 +137,27 @@ def solve_crypto_task(desc: str) -> str | None:
             except Exception:
                 pass
 
-    if "xor crib" in desc_low or "repeating-key xor" in desc_low or ("crib" in desc_low and ("repeating" in desc_low or "kunci berulang" in desc_low)):
-        hex_m = re.search(r"ct\(hex\)\s*=\s*([0-9a-fA-F]+)", desc)
+    if ("xor" in desc_low and ("crib" in desc_low or "repeating" in desc_low or "kunci berulang" in desc_low)) or (
+        "kunci berulang" in desc_low or "repeating-key xor" in desc_low
+    ):
+        hex_m = re.search(r"(?:ct|ciphertext)(?:\(hex\))?\s*[:=]\s*([0-9a-fA-F]+)", desc, re.IGNORECASE)
         if hex_m:
             try:
                 ct_bytes = binascii.unhexlify(hex_m.group(1).strip())
-                crib = flag_prefixes()[0].encode()
-                keystream = bytes(ct_bytes[i] ^ crib[i] for i in range(len(crib)))
-                for plen in range(1, len(keystream) + 1):
-                    k_cand = keystream[:plen]
-                    pt_cand = bytes(ct_bytes[i] ^ k_cand[i % plen] for i in range(len(ct_bytes)))
-                    # Require full ASCII printable flag
-                    try:
-                        pt_str = pt_cand.decode("ascii")
-                        if crib.decode() in pt_str and "}" in pt_str and all(32 <= ord(c) <= 126 for c in pt_str):
-                            return pt_str.strip()
-                    except UnicodeDecodeError:
-                        pass
+                for prefix_str in flag_prefixes():
+                    crib = prefix_str.encode()
+                    if len(ct_bytes) < len(crib):
+                        continue
+                    keystream = bytes(ct_bytes[i] ^ crib[i] for i in range(len(crib)))
+                    for plen in range(1, len(keystream) + 1):
+                        k_cand = keystream[:plen]
+                        pt_cand = bytes(ct_bytes[i] ^ k_cand[i % plen] for i in range(len(ct_bytes)))
+                        try:
+                            pt_str = pt_cand.decode("ascii")
+                            if prefix_str in pt_str and "}" in pt_str and all(32 <= ord(c) <= 126 for c in pt_str):
+                                return extract_flag(pt_str) or pt_str.strip()
+                        except UnicodeDecodeError:
+                            pass
             except Exception:
                 pass
 
@@ -955,7 +959,33 @@ def solve_crypto_task(desc: str) -> str | None:
             except Exception:
                 pass
 
-    # 3.5.1 AES Variants (ECB, CBC, CTR, GCM)
+    if "gronsfeld" in desc.lower():
+        c_gf = re.search(r"ciphertext:\s*([A-Za-z]+)", desc)
+        k_gf = re.search(r"key(?:\s*digits)?\s*[:=]\s*(\d+)", desc, re.IGNORECASE)
+        if c_gf and k_gf:
+            try:
+                from ctf_toolkit.crypto.classical import gronsfeld_decrypt
+                dec_gf = gronsfeld_decrypt(c_gf.group(1).strip(), k_gf.group(1).strip())
+                cand = accept_candidate(dec_gf.lower())
+                if cand:
+                    return cand
+            except Exception:
+                pass
+
+    # Fernet token (AES-128-CBC + HMAC-SHA256)
+    fernet_tok_m = re.search(r"(?<![A-Za-z0-9\-_=])(gAAAAA[A-Za-z0-9\-_=]{20,})(?![A-Za-z0-9\-_=])", desc)
+    fernet_key_m = re.search(r"key\s*[:=]\s*([A-Za-z0-9\-_]{43}=)", desc, re.IGNORECASE)
+    if fernet_tok_m and fernet_key_m:
+        try:
+            from ctf_toolkit.crypto.fernet import fernet_decrypt
+            dec_fn = fernet_decrypt(fernet_tok_m.group(1), fernet_key_m.group(1))
+            cand = extract_flag(dec_fn) or accept_candidate(dec_fn)
+            if cand:
+                return cand
+        except Exception:
+            pass
+
+    # 3.5.1 AES Variants (ECB, CBC, CTR, GCM) & DES/ChaCha20/3DES/Blowfish/RC4
     key_hex_m = re.search(r"key(?:\(hex\))?\s*=\s*([0-9a-fA-F]+)", desc)
     iv_hex_m = re.search(r"iv(?:\(hex\))?\s*=\s*([0-9a-fA-F]+)", desc)
     nonce_hex_m = re.search(r"nonce(?:\(hex\))?\s*=\s*([0-9a-fA-F]+)", desc)
@@ -1069,14 +1099,21 @@ def solve_crypto_task(desc: str) -> str | None:
             except Exception:
                 pass
 
-    if "polybius" in desc.lower() and "6x6" in desc.lower():
+    if "polybius" in desc.lower():
         poly_m = re.search(r"ciphertext:\s*([0-9\s]+)", desc)
         if poly_m:
             try:
-                grid_6x6 = "abcdefghijklmnopqrstuvwxyz0123456789"
-                p_pairs = poly_m.group(1).strip().split()
-                dec_poly = "".join(grid_6x6[(int(p[0])-1)*6 + (int(p[1])-1)] for p in p_pairs)
-                return accept_candidate(dec_poly)
+                raw_poly = poly_m.group(1).strip()
+                if "6x6" in desc.lower():
+                    grid_6x6 = "abcdefghijklmnopqrstuvwxyz0123456789"
+                    p_pairs = raw_poly.split()
+                    dec_poly = "".join(grid_6x6[(int(p[0]) - 1) * 6 + (int(p[1]) - 1)] for p in p_pairs if len(p) >= 2)
+                else:
+                    from ctf_toolkit.crypto.classical import polybius_decode
+                    dec_poly = polybius_decode(raw_poly)
+                cand = accept_candidate(dec_poly)
+                if cand:
+                    return cand
             except Exception:
                 pass
 
@@ -1106,31 +1143,44 @@ def solve_crypto_task(desc: str) -> str | None:
             k_bytes = binascii.unhexlify(key_hex_m.group(1).strip())
             c_bytes = binascii.unhexlify(ct_hex_m.group(1).strip())
             cand_pt = None
-            if "aes-gcm" in desc.lower() or "galois" in desc.lower():
+            dl = desc.lower()
+            if "aes-gcm" in dl or "galois" in dl or (tag_hex_m is not None and nonce_hex_m is not None):
                 n_b = binascii.unhexlify(nonce_hex_m.group(1).strip()) if nonce_hex_m else b""
                 t_b = binascii.unhexlify(tag_hex_m.group(1).strip()) if tag_hex_m else None
                 cand_pt = ec.decrypt_aes_gcm(c_bytes, k_bytes, n_b, t_b)
-            elif "aes-ctr" in desc.lower() or "hitung" in desc.lower():
+            elif "triple des" in dl or "3des" in dl or "des3" in dl:
+                iv_b = binascii.unhexlify(iv_hex_m.group(1).strip()) if iv_hex_m else b"\x00"*8
+                cand_pt = ec.decrypt_3des_cbc(c_bytes, k_bytes, iv_b)
+            elif ("des" in dl or "des-ecb" in dl or "des-cbc" in dl) and len(k_bytes) == 8:
+                if "cbc" in dl and iv_hex_m:
+                    cand_pt = ec.decrypt_des_cbc(c_bytes, k_bytes, binascii.unhexlify(iv_hex_m.group(1).strip()))
+                else:
+                    cand_pt = ec.decrypt_des_ecb(c_bytes, k_bytes)
+            elif "chacha" in dl:
+                n_b = binascii.unhexlify(nonce_hex_m.group(1).strip()) if nonce_hex_m else b""
+                cand_pt = ec.decrypt_chacha20(c_bytes, k_bytes, n_b)
+            elif "salsa" in dl:
+                n_b = binascii.unhexlify(nonce_hex_m.group(1).strip()) if nonce_hex_m else b""
+                cand_pt = ec.decrypt_salsa20(c_bytes, k_bytes, n_b)
+            elif "aes-ctr" in dl or "hitung" in dl or "counter" in dl or (nonce_hex_m is not None and len(k_bytes) in (16, 24, 32)):
                 n_b = binascii.unhexlify(nonce_hex_m.group(1).strip()) if nonce_hex_m else b""
                 if len(n_b) == 8:
                     cand_pt = ec.decrypt_aes_ctr(c_bytes, k_bytes, nonce=n_b)
                 else:
                     cand_pt = ec.decrypt_aes_ctr(c_bytes, k_bytes, nonce=n_b[:8] if len(n_b) > 8 else n_b)
-            elif "aes-cbc" in desc.lower() or "rantai" in desc.lower():
+                if cand_pt and not extract_flag(cand_pt) and len(k_bytes) == 32 and len(n_b) in (8, 12, 24):
+                    try:
+                        alt_cc = ec.decrypt_chacha20(c_bytes, k_bytes, n_b)
+                        if extract_flag(alt_cc):
+                            cand_pt = alt_cc
+                    except Exception:
+                        pass
+            elif "aes-cbc" in dl or "rantai" in dl or (iv_hex_m is not None and len(k_bytes) in (16, 24, 32)):
                 iv_b = binascii.unhexlify(iv_hex_m.group(1).strip()) if iv_hex_m else b"\x00"*16
                 cand_pt = ec.decrypt_aes_cbc(c_bytes, k_bytes, iv=iv_b)
-            elif "chacha" in desc.lower():
-                n_b = binascii.unhexlify(nonce_hex_m.group(1).strip()) if nonce_hex_m else b""
-                cand_pt = ec.decrypt_chacha20(c_bytes, k_bytes, n_b)
-            elif "salsa" in desc.lower():
-                n_b = binascii.unhexlify(nonce_hex_m.group(1).strip()) if nonce_hex_m else b""
-                cand_pt = ec.decrypt_salsa20(c_bytes, k_bytes, n_b)
-            elif "triple des" in desc.lower() or "3des" in desc.lower():
-                iv_b = binascii.unhexlify(iv_hex_m.group(1).strip()) if iv_hex_m else b"\x00"*8
-                cand_pt = ec.decrypt_3des_cbc(c_bytes, k_bytes, iv_b)
-            elif "blowfish" in desc.lower():
+            elif "blowfish" in dl:
                 cand_pt = ec.decrypt_blowfish_ecb(c_bytes, k_bytes)
-            elif "rc4" in desc.lower():
+            elif "rc4" in dl:
                 cand_pt = ec.decrypt_rc4(c_bytes, k_bytes)
             else:
                 # Default AES-ECB
@@ -1300,5 +1350,16 @@ def solve_crypto_task(desc: str) -> str | None:
     cand = extract_flag(peeled_full)
     if cand:
         return cand
+    peeled_str = peeled_full.decode("utf-8", errors="ignore").strip()
+    raw_clean = _raw_desc.strip()
+    if peeled_str and peeled_str != raw_clean and peeled_full != raw_clean.encode("utf-8"):
+        # Unwrap braceless decoded flag strings (e.g. A1Z26 "getsflagfalsecolor") or clean alpha Morse/cipher output
+        low_p = peeled_str.lower()
+        if low_p.isalpha() and 5 <= len(low_p) <= 80:
+            if any(low_p.startswith(pfx.rstrip("{").lower()) for pfx in flag_prefixes()):
+                return peeled_str
+            # Accept pure-alpha Morse/numeric-decoded word (e.g. "morseslashsep")
+            if re.fullmatch(r"[0-9.\-/\s,;]+|(?:cipher(?:text)?|data|resi)\s*:\s*[0-9.\-/\s,;]+(?:\s*\([^\)]+\))?", raw_clean, re.IGNORECASE):
+                return peeled_str
 
     return None

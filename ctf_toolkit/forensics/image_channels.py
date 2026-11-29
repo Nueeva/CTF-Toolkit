@@ -156,21 +156,30 @@ def decode_qr_image(img_data: bytes | io.BytesIO | str | Image.Image) -> list[st
     detector = cv2.QRCodeDetector()
     results: list[str] = []
 
-    for flip in [False, True]:
-        base_im = im.transpose(Image.FLIP_LEFT_RIGHT) if flip else im
-        for angle in [0, 90, 180, 270]:
-            rot = base_im.rotate(angle, expand=True) if angle else base_im
-            arr = cv2.cvtColor(np.array(rot.convert("RGB")), cv2.COLOR_RGB2BGR)
-            for border in [0, 20, 40]:
-                curr = (
-                    cv2.copyMakeBorder(arr, border, border, border, border, cv2.BORDER_CONSTANT, value=[255, 255, 255])
-                    if border > 0
-                    else arr
-                )
-                val, pts, _ = detector.detectAndDecode(curr)
-                if val and val not in results:
-                    results.append(val)
-                    break
+    def _scan_img(pil_img: Image.Image) -> None:
+        for flip in (False, True):
+            base_im = pil_img.transpose(Image.FLIP_LEFT_RIGHT) if flip else pil_img
+            for angle in (0, 90, 180, 270):
+                rot = base_im.rotate(angle, expand=True) if angle else base_im
+                arr = cv2.cvtColor(np.array(rot.convert("RGB")), cv2.COLOR_RGB2BGR)
+                for border in (20, 0):
+                    curr = (
+                        cv2.copyMakeBorder(arr, border, border, border, border, cv2.BORDER_CONSTANT, value=[255, 255, 255])
+                        if border > 0
+                        else arr
+                    )
+                    val, _pts, _ = detector.detectAndDecode(curr)
+                    if val and val not in results:
+                        results.append(val)
+                        return
+
+    _scan_img(im)
+    if not results and im.mode in ("RGB", "RGBA") and max(im.size) <= 640:
+        # Only test split channels when color channels actually differ (skip redundant grayscale copies)
+        rgb_arr = np.array(im.convert("RGB"))
+        if not (np.array_equal(rgb_arr[..., 0], rgb_arr[..., 1]) and np.array_equal(rgb_arr[..., 1], rgb_arr[..., 2])):
+            for ch_idx in range(3):
+                _scan_img(Image.fromarray(rgb_arr[..., ch_idx], mode="L"))
 
     return results
 

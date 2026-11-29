@@ -356,6 +356,24 @@ def affine_invert_bytes(data: bytes, a: int, b: int, mod: int = 256) -> bytes:
 
 
 
+def _make_flag_check(results: list[tuple[str, bytes]], flag_prefix: bytes):
+    import re as _re
+    flag_re = _re.compile(rb"(?:GETSFLAG|FLAG|CTF|LKS|picoCTF|HTB|CHTB|THM|CT)\{[ -~]{2,96}\}")
+
+    def _check(label: str, cand: bytes) -> None:
+        if flag_prefix in cand:
+            idx = cand.find(flag_prefix)
+            tail = cand[idx : idx + 100]
+            end_b = tail.find(b"}")
+            if end_b > len(flag_prefix) and all(32 <= b <= 126 for b in tail[: end_b + 1]):
+                results.append((label, cand))
+                return
+        if b"{" in cand and b"}" in cand and flag_re.search(cand):
+            results.append((label, cand))
+
+    return _check
+
+
 def solve_crackme_byte_transform(
     data: bytes,
     flag_prefix: bytes = b"GETSFLAG{",
@@ -366,10 +384,7 @@ def solve_crackme_byte_transform(
     Gray code, ROL/ROR + XOR, NOT + XOR, index linear transforms, and 2-key parity XOR.
     """
     results: list[tuple[str, bytes]] = []
-
-    def _check(label: str, cand: bytes) -> None:
-        if flag_prefix in cand or b"FLAG{" in cand or b"CT{" in cand or b"CTF{" in cand:
-            results.append((label, cand))
+    _check = _make_flag_check(results, flag_prefix)
 
     # 1. Single-byte XOR & constant byte shift
     for k in range(256):
@@ -413,5 +428,156 @@ def solve_crackme_byte_transform(
             f"parity_xor_0x{k_even:02x}_0x{k_odd:02x}",
             invert_alternating_xor(data, k_even, k_odd),
         )
+
+    return results
+
+
+def extract_java_class_strings(data: bytes) -> list[str]:
+    """Parse Java .class constant pool UTF-8 strings and Code-attribute int arrays."""
+    import struct
+    import base64
+    import codecs
+
+    if len(data) < 10 or data[:4] != b"\xca\xfe\xba\xbe":
+        return []
+    out: list[str] = []
+    try:
+        cp_count = struct.unpack_from(">H", data, 8)[0]
+        pos = 10
+        idx = 1
+        while idx < cp_count and pos < len(data):
+            tag = data[pos]
+            pos += 1
+            if tag == 1:  # CONSTANT_Utf8
+                if pos + 2 > len(data):
+                    break
+                slen = struct.unpack_from(">H", data, pos)[0]
+                pos += 2
+                sval = data[pos : pos + slen].decode("utf-8", errors="ignore")
+                pos += slen
+                if sval:
+                    out.append(sval)
+                    out.append(sval[::-1])
+                    if len(sval) >= 8 and sval.replace("=", "").isalnum():
+                        try:
+                            dec = base64.b64decode(sval + "=" * (-len(sval) % 4)).decode("utf-8", errors="ignore")
+                            if dec and all(32 <= ord(c) <= 126 for c in dec):
+                                out.append(dec)
+                        except Exception:
+                            pass
+                    if "{" in sval and "}" in sval:
+                        out.append(codecs.decode(sval, "rot13"))
+            elif tag in (3, 4, 9, 10, 11, 12, 17, 18):
+                pos += 4
+            elif tag in (5, 6):
+                pos += 8
+                idx += 1  # Long/Double occupy 2 constant pool entries
+            elif tag in (7, 8, 16, 19, 20):
+                pos += 2
+            elif tag == 15:
+                pos += 3
+            else:
+                break
+            idx += 1
+    except Exception:
+        pass
+
+    # Extract JVM array initializer patterns: dup (0x59); push idx; push val; iastore/bastore/castore (0x4f/0x54/0x55)
+    def _read_jvm_int(pos: int) -> tuple[int | None, int]:
+        if pos >= n:
+            return None, pos
+        op = data[pos]
+        if 0x03 <= op <= 0x08:
+            return op - 3, pos + 1
+        if op == 0x10 and pos + 1 < n:
+            return struct.unpack_from(">b", data, pos + 1)[0], pos + 2
+        if op == 0x11 and pos + 2 < n:
+            return struct.unpack_from(">h", data, pos + 1)[0], pos + 3
+        return None, pos
+
+    arr_elems: dict[int, int] = {}
+    n = len(data)
+    i = 0
+    while i < n:
+        if data[i] == 0x59:  # dup
+            idx_val, p2 = _read_jvm_int(i + 1)
+            if idx_val is not None and 0 <= idx_val <= 255:
+                elem_val, p3 = _read_jvm_int(p2)
+                if elem_val is not None and 0 <= elem_val <= 255 and p3 < n and data[p3] in (0x4F, 0x54, 0x55):
+                    arr_elems[idx_val] = elem_val
+                    i = p3 + 1
+                    continue
+        elif arr_elems and data[i] in (0x4B, 0x4C, 0x4D, 0x4E, 0x3A):  # astore_* ends array init block
+            if len(arr_elems) >= 6:
+                arr_bytes = bytes(arr_elems[k] for k in sorted(arr_elems))
+                out.append(arr_bytes.decode("latin-1", errors="ignore"))
+                for _lbl, dec_b in solve_crackme_byte_transform(arr_bytes):
+                    out.append(dec_b.decode("latin-1", errors="ignore"))
+            arr_elems.clear()
+        i += 1
+    if len(arr_elems) >= 6:
+        arr_bytes = bytes(arr_elems[k] for k in sorted(arr_elems))
+        out.append(arr_bytes.decode("latin-1", errors="ignore"))
+        for _lbl, dec_b in solve_crackme_byte_transform(arr_bytes):
+            out.append(dec_b.decode("latin-1", errors="ignore"))
+
+    return out
+
+
+def deobfuscate_script_source(text: str) -> list[str]:
+    """Extract and invert embedded obfuscated arrays/hex/base85/rot13 payloads in Python/JS/Bash/Perl/Tcl scripts."""
+    import base64
+    import codecs
+    import re as _re
+
+    results: list[str] = []
+
+    # 1. Integer charcode / byte arrays: [71, 69, ...] or (29, 31, ...)
+    for m in _re.finditer(r"[\[\(]\s*(\d+(?:\s*,\s*\d+){5,255})\s*[\]\)]", text):
+        nums = [int(x.strip()) for x in m.group(1).split(",")]
+        if all(0 <= v <= 255 for v in nums):
+            raw = bytes(nums)
+            results.append(raw.decode("latin-1", errors="ignore"))
+            for _lbl, dec in solve_crackme_byte_transform(raw):
+                results.append(dec.decode("latin-1", errors="ignore"))
+
+    # 2. Hex byte strings inside literals ("1d1f0e..." or "474554...")
+    for m in _re.finditer(r"['\"]([0-9a-fA-F]{16,512})['\"]", text):
+        hx = m.group(1)
+        if len(hx) % 2 != 0:
+            continue
+        raw = bytes.fromhex(hx)
+        results.append(raw.decode("latin-1", errors="ignore"))
+        for _lbl, dec in solve_crackme_byte_transform(raw):
+            results.append(dec.decode("latin-1", errors="ignore"))
+
+    # 3. Quoted string literals: direct, reversed, ROT13, Base64, Base85/Ascii85
+    quotes = _re.findall(r"['\"]([^'\"\n\r]{4,512})['\"]", text)
+    if len(quotes) >= 2:
+        # Handle split-literal concatenation (e.g. set a "GETSFLAG{t" ; set b "cl_concat}")
+        for idx in range(len(quotes) - 1):
+            joined = quotes[idx] + quotes[idx + 1]
+            if "{" in joined and "}" in joined:
+                results.append(joined)
+    for q in quotes:
+        results.append(q)
+        results.append(q[::-1])
+        if "{" in q and "}" in q:
+            results.append(codecs.decode(q, "rot13"))
+        if _re.fullmatch(r"[A-Za-z0-9+/=]{12,}", q) and ("b64decode" in text or "base64" in text or len(q) % 4 == 0):
+            try:
+                dec64 = base64.b64decode(q + "=" * (-len(q) % 4)).decode("utf-8", errors="ignore")
+                if dec64:
+                    results.append(dec64)
+            except Exception:
+                pass
+        if ("b85decode" in text or "a85decode" in text) and len(q) >= 8:
+            for fn in (base64.b85decode, lambda s: base64.a85decode(s, adobe=s.startswith("<~"))):
+                try:
+                    dec85 = fn(q).decode("utf-8", errors="ignore")
+                    if dec85:
+                        results.append(dec85)
+                except Exception:
+                    pass
 
     return results

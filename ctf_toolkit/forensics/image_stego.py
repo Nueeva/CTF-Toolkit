@@ -45,8 +45,30 @@ def extract_all_bit_planes(img_data: bytes | str) -> dict[str, bytes]:
             # Check if reversed byte stream contains flag
             res[f"{ch_name}{bp}_rev"] = bytes_row[:2048][::-1]
 
-    # Interleaved RGB bitstreams (1-bit and 2-bit)
+    # Direct pixel & channel streams (unpacked RGB sequential and per-channel)
     rgb = arr[..., :3]
+    res["rgb_sequential"] = rgb.tobytes()
+    res["r_direct"] = arr[..., 0].tobytes()
+    res["g_direct"] = arr[..., 1].tobytes()
+    res["b_direct"] = arr[..., 2].tobytes()
+
+    # 8-row / 8-column binary strip bitmaps (e.g. 8px tall banner columns)
+    gray = np.array(im.convert("L"))
+    if gray.shape[0] == 8 and gray.shape[1] >= 4:
+        for inv in (False, True):
+            bits_col = ((gray < 128) if inv else (gray > 127)).astype(np.uint8)
+            msb_vals = [sum(int(bits_col[r, c]) << (7 - r) for r in range(8)) for c in range(gray.shape[1])]
+            lsb_vals = [sum(int(bits_col[r, c]) << r for r in range(8)) for c in range(gray.shape[1])]
+            suf = "_inv" if inv else ""
+            res[f"strips_col8_msb{suf}"] = bytes(msb_vals)
+            res[f"strips_col8_lsb{suf}"] = bytes(lsb_vals)
+    if gray.shape[1] == 8 and gray.shape[0] >= 4:
+        for inv in (False, True):
+            bits_row = ((gray < 128) if inv else (gray > 127)).astype(np.uint8)
+            msb_vals = [sum(int(bits_row[r, c]) << (7 - c) for c in range(8)) for r in range(gray.shape[0])]
+            res[f"strips_row8_msb{'_inv' if inv else ''}"] = bytes(msb_vals)
+
+    # Interleaved RGB bitstreams (1-bit and 2-bit)
     bits_1 = (rgb & 1).flatten()
     res["interleaved_1bit"] = np.packbits(bits_1, bitorder="big").tobytes()
     res["interleaved_1bit_rev"] = res["interleaved_1bit"][:2048][::-1]

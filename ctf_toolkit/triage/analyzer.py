@@ -106,10 +106,16 @@ class TriageReport:
         return "\n".join(lines)
 
 
+_TRIAGE_FLAG_RE = re.compile(
+    r"(?:TECHCOMFEST\d*|COMPFEST\d*|GEMASTIK\d*|WRECKIT\d*|HOLOGY\d*|SLASHROOT\d*|GETSFLAG|CTFLEARN|picoCTF|SEKAI|HIDC\d*|ARA\d*|CHTB|HTB|THM|ASIS|DICE|HOPE|OOO|ARKAV|LACTF|ACTF|LKS|CTF|FLAG)\{[^\}\s]{3,128}\}|\bCT\{[^\}\s]{3,128}\}",
+    re.IGNORECASE,
+)
+
+
 def triage_data(raw_data: bytes, target_label: str = "buffer") -> TriageReport:
     """Run comprehensive triage analysis on raw byte buffer."""
     report = TriageReport(target_label, len(raw_data))
-    report.entropy = shannon_entropy(raw_data)
+    report.entropy = shannon_entropy(raw_data[:524288] if len(raw_data) > 524288 else raw_data)
 
     # 1. Magic bytes
     if raw_data.startswith(b"PK\x03\x04") and (b"AndroidManifest.xml" in raw_data or b"classes.dex" in raw_data):
@@ -127,25 +133,27 @@ def triage_data(raw_data: bytes, target_label: str = "buffer") -> TriageReport:
                 report.category_hint = cat
                 break
 
-    # 2. Check for embedded plaintext flags
-    text_view = raw_data.decode("latin-1", errors="ignore")
-    flags = re.findall(r"(?:TECHCOMFEST\d*|COMPFEST\d*|GEMASTIK\d*|WRECKIT\d*|HOLOGY\d*|SLASHROOT\d*|GETSFLAG|CTFLEARN|picoCTF|SEKAI|HIDC\d*|ARA\d*|CHTB|HTB|THM|ASIS|DICE|HOPE|OOO|ARKAV|LACTF|ACTF|LKS|CTF|FLAG|CT)\{[^\}\s]{3,}\}", text_view, re.IGNORECASE)
+    # 2. Check for embedded plaintext flags (bounded scan slice for multi-MB executables)
+    is_archive_or_binary = bool(report.magic_type and any(
+        m in report.magic_type for m in ('Archive', 'APK', 'ELF', 'Executable', 'Image', 'PDF', 'Audio')
+    ))
+    scan_bytes = raw_data[:262144] if (is_archive_or_binary and len(raw_data) > 262144) else raw_data
+    text_view = scan_bytes.decode("latin-1", errors="ignore")
+    flags = _TRIAGE_FLAG_RE.findall(text_view)
     if flags:
         report.flags_found.extend(flags)
 
     # 3. Unicode & zero-width check (Skip for archives, images, executables to avoid false positives)
-    is_archive_or_binary = bool(report.magic_type and any(
-        m in report.magic_type for m in ('Archive', 'APK', 'ELF', 'Executable', 'Image', 'PDF', 'Audio')
-    ))
     if not is_archive_or_binary:
-        text_utf8 = raw_data.decode('utf-8', errors='ignore')
+        text_utf8 = scan_bytes.decode('utf-8', errors='ignore')
         if chr(0x200B) in text_utf8 or chr(0x200C) in text_utf8 or chr(0x200D) in text_utf8:
             report.encodings_detected.append('Zero-Width Steganography')
             report.suggestions.append("Run zero-width decoder: 'decode_zero_width'")
 
-    # 4. Text analysis
-    printable_chars = [b for b in raw_data if 32 <= b <= 126 or b in (9, 10, 13)]
-    printable_ratio = len(printable_chars) / len(raw_data) if raw_data else 0
+    # 4. Text analysis (sample up to 64KB for fast printable ratio classification)
+    ratio_slice = scan_bytes[:65536]
+    printable_count = sum(1 for b in ratio_slice if 32 <= b <= 126 or b in (9, 10, 13))
+    printable_ratio = printable_count / len(ratio_slice) if ratio_slice else 0
 
     if printable_ratio > 0.80:
         # It's predominantly ASCII text

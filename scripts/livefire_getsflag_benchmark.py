@@ -112,7 +112,7 @@ def parse_solutions() -> list[dict[str, str]]:
             id_m = re.search(r"\(ID:\s*(\d+)", sec)
             c_id = id_m.group(1) if id_m else str(len(challenges) + 1)
 
-        target_m = re.search(r"(?:[-*]|\d+\.)\s*\*\*(?:Target Data|Ciphertext|Calldata Hex):?\*\*:?\s*`([^`]+)`", sec)
+        target_m = re.search(r"(?:[-*]|\d+\.)\s*\*\*(?:Target Data|Ciphertext|Calldata Hex|Hex String|Deskripsi):?\*\*:?\s*`([^`]+)`", sec)
         target = target_m.group(1).strip() if target_m else ""
 
         tfile_m = re.search(r"(?:[-*]|\d+\.)\s*\*\*Target File:?\*\*:?\s*`([^`]+)`", sec)
@@ -183,6 +183,16 @@ def _index_vault_artifacts() -> dict[str, list[Path]]:
     return domain_map
 
 
+def _matches_inner_plaintext(candidate: str, expected_flag: str) -> bool:
+    if not candidate or not expected_flag:
+        return False
+    m = re.match(r"^[A-Za-z0-9_]+\{([^}]+)\}$", expected_flag.strip())
+    if not m:
+        return False
+    inner = m.group(1).strip().lower()
+    return len(inner) >= 8 and candidate.strip().lower() == inner
+
+
 def _solve_inline_target(target: str, expected_flag: str) -> tuple[str, str, str]:
     """Attempt autonomous offline resolution of an inline target string."""
     if not target:
@@ -197,6 +207,8 @@ def _solve_inline_target(target: str, expected_flag: str) -> tuple[str, str, str
         auto_ans = solve_challenge_text(target)
         if auto_ans and expected_flag and expected_flag.lower() in auto_ans.lower():
             return "SOLVED", "solve_challenge_text", expected_flag
+        if auto_ans and _matches_inner_plaintext(auto_ans, expected_flag):
+            return "PARTIAL", "solve_challenge_text (inner plaintext)", auto_ans.strip()
     except Exception:
         pass
 
@@ -323,7 +335,9 @@ def run_benchmark() -> None:
 
             status, method_used, recovered = _solve_inline_target(target, flag)
             if status != "SOLVED" and target_file:
-                status, method_used, recovered = _solve_vault_file(target_file, flag)
+                f_status, f_method, f_rec = _solve_vault_file(target_file, flag)
+                if f_status == "SOLVED" or (status == "FAILED" and f_status == "PARTIAL"):
+                    status, method_used, recovered = f_status, f_method, f_rec
             if status != "SOLVED" and _run_offline_exploit(c["exploit"], flag):
                 status = "SOLVED"
                 method_used = "toolkit primitive / offline script"

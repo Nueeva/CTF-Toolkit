@@ -12,7 +12,9 @@ def solve_challenge_text(desc: str) -> str | None:
         if hub_res.get("flags_found"):
             return hub_res["flags_found"][0]["flag"]
         best = hub_res.get("best_result")
-        if best and isinstance(best, str) and "{" in best and "}" in best:
+        if best and isinstance(best, str) and (
+            ("{" in best and "}" in best) or hub_res.get("type_detected") == "Crypto Auto Solver"
+        ):
             return best.strip()
     except Exception:
         pass

@@ -154,6 +154,40 @@ def apply_step(op: str, data: bytes) -> bytes | None:
         if op == "reverse":
             return data[::-1]
 
+        if op == "a85d":
+            clean = _WHITESPACE_RE.sub(b"", data)
+            is_adobe = clean.startswith(b"<~") and clean.endswith(b"~>")
+            if not is_adobe and not (len(clean) >= 8 and all(33 <= b <= 117 for b in clean) and any(b in b"!#$%&()*+,-.:;<=>?@[]^_`\"'" for b in clean)):
+                return None
+            res = base64.a85decode(clean, adobe=is_adobe)
+            return res if res and res != data else None
+
+        if op == "b85d":
+            clean = _WHITESPACE_RE.sub(b"", data)
+            b85_chars = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{|}~"
+            if len(clean) < 8 or not all(b in b85_chars for b in clean) or not any(b in b"!#$%&()*+-;<=>?@^_`{|}~" for b in clean):
+                return None
+            res = base64.b85decode(clean)
+            return res if res and res != data else None
+
+        if op == "b45d":
+            from ctf_toolkit.crypto.classical import base45_decode
+            clean = data.strip()
+            if len(clean) < 6 or not all(chr(b) in "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:" for b in clean) or not any(chr(b) in " $%*+-./:" for b in clean):
+                return None
+            res = base45_decode(clean.decode("ascii"))
+            return res if res and res != data else None
+
+        if op == "b58d":
+            from ctf_toolkit.crypto.classical import base58_decode
+            clean = _WHITESPACE_RE.sub(b"", data)
+            if len(clean) < 10 or not all(chr(b) in "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz" for b in clean):
+                return None
+            res = base58_decode(clean.decode("ascii"))
+            if res and res != data and sum(1 for b in res if 32 <= b <= 126) / len(res) >= 0.85:
+                return res
+            return None
+
         if op.startswith("xor:"):
             key = int(op.split(":")[1], 16)
             return data.translate(_XOR_TABLES[key & 0xFF])
@@ -168,6 +202,10 @@ CANDIDATE_OPS = [
     "b64d",
     "hex_d",
     "b32d",
+    "a85d",
+    "b85d",
+    "b45d",
+    "b58d",
     "url_d",
     "zlib_d",
     "gzip_d",
