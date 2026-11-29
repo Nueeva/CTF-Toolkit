@@ -49,14 +49,14 @@ HTML_PAGE = """<!doctype html>
     <h1>CTF-Toolkit Web Workbench</h1>
     <p style="color:#8b949e;font-size:13px">CyberChef-Style Visual Analyzer, Auto-Solver & File Triage</p>
   </div>
-  <span class="badge">v4.2.0 • Headless / Standalone</span>
+  <span class="badge">v5.0.0 • Headless / Standalone</span>
 </header>
 
 <div class="grid">
   <!-- Left Panel: Text & Prompt Analyzer -->
   <div class="card">
     <h2>⚡ Text / Cipher / Prompt Auto-Solver</h2>
-    <textarea id="promptInput" placeholder="Paste deskripsi challenge, ciphertext (Base64, Hex, Morse, A1Z26), atau RSA params (p, q, e, c)..."></textarea>
+    <textarea id="promptInput" placeholder="Paste deskripsi challenge, ciphertext (Base16..Base91, Morse, A1Z26), atau RSA params (p, q, e, c)..."></textarea>
     <button class="btn" onclick="solveText()">Run Auto-Solver</button>
     <button class="btn btn-sec" onclick="identifyText()">Identify Cipher / Hash</button>
     <h2 style="margin-top:16px">Analysis & Flag Output</h2>
@@ -115,6 +115,38 @@ async function uploadAndTriage() {
 </body>
 </html>
 """
+
+
+def _extract_multipart_file(body: bytes, content_type: str) -> tuple[bytes, str]:
+    """Extract raw file payload and filename from multipart/form-data HTTP request body."""
+    import re as _re
+
+    if "multipart/form-data" not in content_type.lower() or "boundary=" not in content_type:
+        return body, "uploaded_ctf_artifact.bin"
+
+    boundary_str = content_type.split("boundary=", 1)[1].split(";", 1)[0].strip().strip('"')
+    boundary = ("--" + boundary_str).encode("latin-1")
+    parts = body.split(boundary)
+    for part in parts:
+        if b"Content-Disposition:" not in part:
+            continue
+        header_end = part.find(b"\r\n\r\n")
+        sep_len = 4
+        if header_end == -1:
+            header_end = part.find(b"\n\n")
+            sep_len = 2
+        if header_end == -1:
+            continue
+        headers_raw = part[:header_end].decode("utf-8", errors="replace")
+        payload = part[header_end + sep_len :]
+        if payload.endswith(b"\r\n"):
+            payload = payload[:-2]
+        elif payload.endswith(b"\n"):
+            payload = payload[:-1]
+        m_fn = _re.search(r'filename="([^"]+)"', headers_raw)
+        fname = os.path.basename(m_fn.group(1)) if m_fn else "uploaded_ctf_artifact.bin"
+        return payload, (fname or "uploaded_ctf_artifact.bin")
+    return body, "uploaded_ctf_artifact.bin"
 
 
 def _coerce_param(raw: Any, param: inspect.Parameter) -> Any:
@@ -182,13 +214,28 @@ def _coerce_param(raw: Any, param: inspect.Parameter) -> Any:
     return raw
 
 
+def _get_workbench_html() -> str:
+    proto_path = Path(__file__).resolve().parents[2] / "prototype" / "prototype.html"
+    if proto_path.is_file():
+        try:
+            return proto_path.read_text(encoding="utf-8")
+        except OSError:
+            pass
+    return HTML_PAGE
+
+
 class WorkbenchHTTPHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if self.path in ("/", "/index.html"):
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()
-            self.wfile.write(HTML_PAGE.encode("utf-8"))
+            self.wfile.write(_get_workbench_html().encode("utf-8"))
+        elif self.path == "/api/health":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"status": "online", "engine": "Python WorkbenchHTTPHandler", "status_code": 200}).encode("utf-8"))
         elif self.path == "/api/flags":
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -298,14 +345,81 @@ class WorkbenchHTTPHandler(BaseHTTPRequestHandler):
         elif self.path == "/api/triage_file":
             try:
                 import tempfile
-                with tempfile.NamedTemporaryFile(delete=False, suffix=".bin") as tf:
-                    tf.write(body)
-                    temp_path = Path(tf.name)
-                try:
+                content_type = self.headers.get("Content-Type", "")
+                file_bytes, fname = _extract_multipart_file(body, content_type)
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    temp_path = Path(tmpdir) / fname
+                    temp_path.write_bytes(file_bytes)
                     res = AutoTriageDispatcher.dispatch_file(temp_path)
-                finally:
-                    temp_path.unlink(missing_ok=True)
                 self._send_json({"success": True, "data": res})
+            except Exception as e:
+                self._send_json({"success": False, "error": str(e)})
+
+        elif self.path == "/api/recipe":
+            try:
+                from ctf_toolkit.pipeline.recipe import run_recipe
+                payload = json.loads(body.decode("utf-8")) if body else {}
+                pipeline = payload.get("recipe") or payload.get("pipeline") or ""
+                steps = payload.get("steps") or []
+                if not pipeline and steps:
+                    parts = []
+                    for s in steps:
+                        if isinstance(s, str):
+                            parts.append(s)
+                        elif isinstance(s, dict):
+                            op = s.get("op", "")
+                            args = s.get("args") or {}
+                            if args:
+                                arg_str = ",".join(str(v) for v in args.values())
+                                parts.append(f"{op}:{arg_str}")
+                            else:
+                                parts.append(op)
+                    pipeline = " | ".join(parts)
+                data = payload.get("data") or payload.get("text") or ""
+                res = run_recipe(pipeline, data)
+                if isinstance(res, (bytes, bytearray)):
+                    out_utf8 = bytes(res).decode("utf-8", errors="replace")
+                    out_hex = bytes(res).hex()
+                else:
+                    out_utf8 = str(res)
+                    out_hex = out_utf8.encode("utf-8").hex()
+                self._send_json({
+                    "success": True,
+                    "recipe": pipeline,
+                    "steps": [p.strip() for p in pipeline.split("|") if p.strip()],
+                    "result": res,
+                    "output_utf8": out_utf8,
+                    "output_hex": out_hex,
+                })
+            except Exception as e:
+                self._send_json({"success": False, "error": str(e)})
+
+        elif self.path == "/api/magic":
+            try:
+                import time
+                from ctf_toolkit.ui.magic_solver import solve_magic
+                from ctf_toolkit.utils.flag_manager import get_flag_manager
+                t0 = time.perf_counter()
+                payload = json.loads(body.decode("utf-8")) if body else {}
+                raw = payload.get("data") or payload.get("text") or ""
+                depth = int(payload.get("max_depth") or payload.get("depth") or 5)
+                data_bytes = raw.encode("utf-8") if isinstance(raw, str) else bytes(raw)
+                best_data, best_path, best_score, history = solve_magic(data_bytes, max_depth=depth)
+                elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                out_utf8 = best_data.decode("utf-8", errors="replace") if isinstance(best_data, (bytes, bytearray)) else str(best_data)
+                flag = get_flag_manager().find_first_flag(out_utf8)
+                self._send_json({
+                    "success": True,
+                    "path": best_path,
+                    "recipe_path": best_path,
+                    "score": best_score,
+                    "confidence": min(1.0, max(0.0, best_score / 100.0)),
+                    "flag": flag,
+                    "nodes_explored": len(history),
+                    "elapsed_ms": elapsed_ms,
+                    "final_output": out_utf8,
+                    "result": best_data,
+                })
             except Exception as e:
                 self._send_json({"success": False, "error": str(e)})
 
@@ -569,10 +683,10 @@ class WorkbenchHTTPHandler(BaseHTTPRequestHandler):
 
 def start_workbench_server(port: int = 8080) -> None:
     """Start local standalone CyberChef-style web interface."""
-    server = HTTPServer(("0.0.0.0", port), WorkbenchHTTPHandler)
-    print(f"[*] CTF-Toolkit Web Workbench running at http://127.0.0.1:{port}")
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        print("[!] Stopping web server...")
-        server.server_close()
+    with HTTPServer(("127.0.0.1", port), WorkbenchHTTPHandler) as server:
+        host, actual_port = server.server_address
+        print(f"[*] CTF-Toolkit Web Workbench running at http://{host}:{actual_port}", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            print("[!] Stopping web server...")

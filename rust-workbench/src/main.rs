@@ -19,13 +19,6 @@ struct HubSolveRequest {
 }
 
 #[derive(Debug, Deserialize)]
-struct CallRequest {
-    function: String,
-    #[serde(default)]
-    kwargs: Value,
-}
-
-#[derive(Debug, Deserialize)]
 struct FlagVerifyRequest {
     #[serde(default)]
     candidate: String,
@@ -50,6 +43,8 @@ async fn main() {
         .route("/api/hub/jwt", post(handle_hub_jwt))
         .route("/api/hub/eccdh", post(handle_hub_eccdh))
         .route("/api/call", post(handle_call))
+        .route("/api/recipe", post(handle_recipe))
+        .route("/api/magic", post(handle_magic))
         .route("/api/triage_file", post(handle_triage_file))
         .route("/api/writeup/generate", post(handle_writeup));
 
@@ -80,19 +75,36 @@ async fn get_flags() -> Json<Value> {
 }
 
 async fn post_flags(Json(payload): Json<Value>) -> Json<Value> {
-    let script = format!(
-        "import json; from ctf_toolkit.utils.flag_manager import get_flag_manager; mgr = get_flag_manager(); p = json.loads({:?}); act = p.get('action','add');\nif act == 'add':\n mgr.add_template(p.get('name',''), p.get('pattern',''), int(p.get('priority',50)))\n print(json.dumps({{'success': True, 'templates': mgr.templates}}))\nelif act == 'remove':\n mgr.remove_template(p.get('name',''))\n print(json.dumps({{'success': True, 'templates': mgr.templates}}))\nelse:\n mgr.reset_to_defaults()\n print(json.dumps({{'success': True, 'templates': mgr.templates}}))",
-        payload.to_string()
-    );
-    run_python_helper(&script).await
+    let script = r#"
+import json, os
+from ctf_toolkit.utils.flag_manager import get_flag_manager
+mgr = get_flag_manager()
+p = json.loads(os.environ["CTF_PAYLOAD"])
+act = p.get("action", "add")
+if act == "add":
+    mgr.add_template(p.get("name", ""), p.get("pattern", ""), int(p.get("priority", 50)))
+    print(json.dumps({"success": True, "templates": mgr.templates}))
+elif act == "remove":
+    mgr.remove_template(p.get("name", ""))
+    print(json.dumps({"success": True, "templates": mgr.templates}))
+else:
+    mgr.reset_to_defaults()
+    print(json.dumps({"success": True, "templates": mgr.templates}))
+"#;
+    run_python_with_payload(script, Some(payload.to_string())).await
 }
 
 async fn verify_flag(Json(payload): Json<FlagVerifyRequest>) -> Json<Value> {
-    let script = format!(
-        "import json; from ctf_toolkit.utils.flag_manager import get_flag_manager; mgr = get_flag_manager(); cand = {:?}; hits = mgr.extract_flags(cand); first = mgr.find_first_flag(cand); print(json.dumps({{'success': True, 'accepted': bool(first), 'match': first, 'all_matches': hits}}))",
-        payload.candidate
-    );
-    run_python_helper(&script).await
+    let script = r#"
+import json, os
+from ctf_toolkit.utils.flag_manager import get_flag_manager
+mgr = get_flag_manager()
+cand = os.environ["CTF_PAYLOAD"]
+hits = mgr.extract_flags(cand)
+first = mgr.find_first_flag(cand)
+print(json.dumps({"success": True, "accepted": bool(first), "match": first, "all_matches": hits}))
+"#;
+    run_python_with_payload(script, Some(payload.candidate)).await
 }
 
 async fn get_tools() -> Json<Value> {
@@ -149,19 +161,19 @@ async fn get_patterns() -> Json<Value> {
 }
 
 async fn handle_hub_solve(Json(payload): Json<HubSolveRequest>) -> Json<Value> {
-    let script = format!(
-        "import json; from ctf_toolkit.crypto.omni_solver import auto_solve_hub; text = {:?}; print(json.dumps(auto_solve_hub(text)))",
-        payload.text
-    );
-    run_python_helper(&script).await
+    let script = r#"
+import json, os
+from ctf_toolkit.crypto.omni_solver import auto_solve_hub
+print(json.dumps(auto_solve_hub(os.environ["CTF_PAYLOAD"])))
+"#;
+    run_python_with_payload(script, Some(payload.text)).await
 }
 
 async fn handle_hub_rsa(Json(payload): Json<Value>) -> Json<Value> {
-    let script = format!(
-        r#"
-import json
+    let script = r#"
+import json, os
 from ctf_toolkit.crypto.omni_solver import solve_rsa_intent
-p = json.loads({:?})
+p = json.loads(os.environ["CTF_PAYLOAD"])
 def _to_int(k):
     v = p.get(k)
     return int(str(v).strip(), 0) if v is not None and str(v).strip() else None
@@ -174,18 +186,15 @@ res = solve_rsa_intent(
     primes=primes_list
 )
 print(json.dumps(res))
-"#,
-        payload.to_string()
-    );
-    run_python_helper(&script).await
+"#;
+    run_python_with_payload(script, Some(payload.to_string())).await
 }
 
 async fn handle_hub_classical(Json(payload): Json<Value>) -> Json<Value> {
-    let script = format!(
-        r#"
-import json
+    let script = r#"
+import json, os
 from ctf_toolkit.crypto.omni_solver import solve_classical_intent
-p = json.loads({:?})
+p = json.loads(os.environ["CTF_PAYLOAD"])
 res = solve_classical_intent(
     text=p.get("text", ""),
     operation=p.get("operation", "caesar"),
@@ -197,31 +206,25 @@ res = solve_classical_intent(
     is_hex=bool(p.get("is_hex", False)),
 )
 print(json.dumps(res))
-"#,
-        payload.to_string()
-    );
-    run_python_helper(&script).await
+"#;
+    run_python_with_payload(script, Some(payload.to_string())).await
 }
 
 async fn handle_hub_jwt(Json(payload): Json<Value>) -> Json<Value> {
-    let script = format!(
-        r#"
-import json
+    let script = r#"
+import json, os
 from ctf_toolkit.crypto.omni_solver import solve_jwt_intent
-p = json.loads({:?})
+p = json.loads(os.environ["CTF_PAYLOAD"])
 res = solve_jwt_intent(token=p.get("token", ""), extra_secret=p.get("extra_secret", ""))
 print(json.dumps(res))
-"#,
-        payload.to_string()
-    );
-    run_python_helper(&script).await
+"#;
+    run_python_with_payload(script, Some(payload.to_string())).await
 }
 
 async fn handle_hub_eccdh(Json(payload): Json<Value>) -> Json<Value> {
-    let script = format!(
-        r#"
-import json
-p = json.loads({:?})
+    let script = r#"
+import json, os
+p = json.loads(os.environ["CTF_PAYLOAD"])
 mode = p.get("type", "dh")
 def _to_int(k):
     v = p.get(k)
@@ -232,10 +235,10 @@ if mode == "dh":
     p_v = _to_int("p")
     g_v = _to_int("g")
     if p_v is None or g_v is None:
-        print(json.dumps({{"success": False, "error": "Parameters p and g required."}}))
+        print(json.dumps({"success": False, "error": "Parameters p and g required."}))
     else:
         res = diffie_hellman_compute(p=p_v, g=g_v, A=_to_int("A"), B=_to_int("B"), a=_to_int("a"), b=_to_int("b"))
-        print(json.dumps({{"success": True, "result": res}}))
+        print(json.dumps({"success": True, "result": res}))
 elif mode == "ecc":
     from ctf_toolkit.crypto.dh_ecc_tool import ecc_point_operation
     res = ecc_point_operation(
@@ -244,35 +247,32 @@ elif mode == "ecc":
         Px=_to_int("Px") or 0, Py=_to_int("Py") or 0, k=_to_int("k"),
         Qx=_to_int("Qx"), Qy=_to_int("Qy")
     )
-    print(json.dumps({{"success": True, "result": res}}))
+    print(json.dumps({"success": True, "result": res}))
 else:
-    print(json.dumps({{"success": False, "error": f"Unknown mode {{mode}}"}}))
-"#,
-        payload.to_string()
-    );
-    run_python_helper(&script).await
+    print(json.dumps({"success": False, "error": f"Unknown mode {mode}"}))
+"#;
+    run_python_with_payload(script, Some(payload.to_string())).await
 }
 
 async fn handle_call(Json(payload): Json<Value>) -> Json<Value> {
-    let script = format!(
-        r#"
-import json, inspect
+    let script = r#"
+import json, inspect, os
 from ctf_toolkit.ui.palette import build_tool_catalog
 from ctf_toolkit.ui.web_server import _coerce_param
 
-p = json.loads({:?})
+p = json.loads(os.environ["CTF_PAYLOAD"])
 func_name = p.get("function", "").strip()
-kwargs_dict = p.get("kwargs", {{}})
+kwargs_dict = p.get("kwargs", {})
 catalog = build_tool_catalog()
 tool = next((t for t in catalog if t["name"] == func_name), None)
 if not tool:
-    print(json.dumps({{"success": False, "error": f"Function '{{func_name}}' not found."}}))
+    print(json.dumps({"success": False, "error": f"Function '{func_name}' not found."}))
 else:
     try:
         fn = tool["func"]
         sig = inspect.signature(fn)
         params = [p for p in sig.parameters.values() if p.kind not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)]
-        call_kwargs = {{}}
+        call_kwargs = {}
         for param in params:
             if param.name in kwargs_dict:
                 call_kwargs[param.name] = _coerce_param(kwargs_dict[param.name], param)
@@ -280,27 +280,24 @@ else:
                 call_kwargs[param.name] = param.default
         res = fn(**call_kwargs)
         if isinstance(res, bytes):
-            res_val = {{"hex": res.hex(), "utf8": res.decode("utf-8", errors="replace")}}
+            res_val = {"hex": res.hex(), "utf8": res.decode("utf-8", errors="replace")}
         else:
             res_val = res
-        print(json.dumps({{"success": True, "function": func_name, "result": res_val}}))
+        print(json.dumps({"success": True, "function": func_name, "result": res_val}))
     except Exception as e:
-        print(json.dumps({{"success": False, "error": str(e)}}))
-"#,
-        payload.to_string()
-    );
-    run_python_helper(&script).await
+        print(json.dumps({"success": False, "error": str(e)}))
+"#;
+    run_python_with_payload(script, Some(payload.to_string())).await
 }
 
 async fn handle_writeup(Json(payload): Json<Value>) -> Json<Value> {
-    let script = format!(
-        r#"
-import json
+    let script = r#"
+import json, os, tempfile
 from pathlib import Path
 from ctf_toolkit.utils.writeup_generator import DynamicWriteupGenerator
 
-p = json.loads({:?})
-out_folder = Path("/tmp/ctf_writeups")
+p = json.loads(os.environ["CTF_PAYLOAD"])
+out_folder = Path(tempfile.gettempdir()) / "ctf_writeups"
 out_folder.mkdir(parents=True, exist_ok=True)
 wf, sf = DynamicWriteupGenerator.generate_writeup_and_solver(
     challenge_name=p.get("name", "Challenge"),
@@ -310,28 +307,109 @@ wf, sf = DynamicWriteupGenerator.generate_writeup_and_solver(
     output_dir=out_folder,
     points=int(p.get("points", 100))
 )
-print(json.dumps({{
+print(json.dumps({
     "success": True,
     "writeup_path": str(wf),
     "solver_path": str(sf),
     "writeup_md": wf.read_text(encoding="utf-8"),
     "solver_py": sf.read_text(encoding="utf-8"),
-}}))
-"#,
-        payload.to_string()
-    );
-    run_python_helper(&script).await
+}))
+"#;
+    run_python_with_payload(script, Some(payload.to_string())).await
+}
+
+async fn handle_recipe(Json(payload): Json<Value>) -> Json<Value> {
+    let script = r#"
+import json, os
+from ctf_toolkit.pipeline.recipe import run_recipe
+
+p = json.loads(os.environ["CTF_PAYLOAD"])
+pipeline = p.get("recipe") or p.get("pipeline") or ""
+steps = p.get("steps") or []
+if not pipeline and steps:
+    parts = []
+    for s in steps:
+        if isinstance(s, str):
+            parts.append(s)
+        elif isinstance(s, dict):
+            op = s.get("op", "")
+            args = s.get("args") or {}
+            if args:
+                arg_str = ",".join(str(v) for v in args.values())
+                parts.append(f"{op}:{arg_str}")
+            else:
+                parts.append(op)
+    pipeline = " | ".join(parts)
+raw_data = p.get("data") or p.get("text") or ""
+res = run_recipe(pipeline, raw_data)
+if isinstance(res, (bytes, bytearray)):
+    out_utf8 = bytes(res).decode("utf-8", errors="replace")
+    out_hex = bytes(res).hex()
+else:
+    out_utf8 = str(res)
+    out_hex = out_utf8.encode("utf-8").hex()
+print(json.dumps({
+    "success": True,
+    "recipe": pipeline,
+    "steps": [x.strip() for x in pipeline.split("|") if x.strip()],
+    "output_utf8": out_utf8,
+    "output_hex": out_hex,
+}))
+"#;
+    run_python_with_payload(script, Some(payload.to_string())).await
+}
+
+async fn handle_magic(Json(payload): Json<Value>) -> Json<Value> {
+    let script = r#"
+import json, os, time
+from ctf_toolkit.ui.magic_solver import solve_magic
+from ctf_toolkit.utils.flag_manager import get_flag_manager
+
+t0 = time.perf_counter()
+p = json.loads(os.environ["CTF_PAYLOAD"])
+raw_data = p.get("data") or p.get("text") or ""
+max_depth = int(p.get("max_depth") or p.get("depth") or 5)
+data_bytes = raw_data.encode("utf-8") if isinstance(raw_data, str) else bytes(raw_data)
+best_data, best_path, best_score, history = solve_magic(data_bytes, max_depth=max_depth)
+elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+out_utf8 = best_data.decode("utf-8", errors="replace") if isinstance(best_data, (bytes, bytearray)) else str(best_data)
+flag = get_flag_manager().find_first_flag(out_utf8)
+print(json.dumps({
+    "success": True,
+    "path": best_path,
+    "recipe_path": best_path,
+    "score": best_score,
+    "confidence": min(1.0, max(0.0, best_score / 100.0)),
+    "flag": flag,
+    "nodes_explored": len(history),
+    "elapsed_ms": elapsed_ms,
+    "final_output": out_utf8,
+}))
+"#;
+    run_python_with_payload(script, Some(payload.to_string())).await
 }
 
 async fn run_python_helper(py_code: &str) -> Json<Value> {
+    run_python_with_payload(py_code, None).await
+}
+
+async fn run_python_with_payload(py_code: &str, payload: Option<String>) -> Json<Value> {
     let output = tokio::task::spawn_blocking({
         let code = py_code.to_string();
         move || {
-            Command::new("/opt/ctf-toolkit/venv/bin/python")
-                .arg("-c")
-                .arg(code)
-                .current_dir("/opt/ctf-toolkit")
-                .output()
+            let prod_py = std::path::Path::new("/opt/ctf-toolkit/venv/bin/python");
+            let mut cmd = if prod_py.exists() {
+                let mut c = Command::new(prod_py);
+                c.current_dir("/opt/ctf-toolkit");
+                c
+            } else {
+                Command::new("python3")
+            };
+            cmd.arg("-c").arg(code);
+            if let Some(p) = payload {
+                cmd.env("CTF_PAYLOAD", p);
+            }
+            cmd.output()
         }
     })
     .await;
@@ -356,7 +434,8 @@ async fn run_python_helper(py_code: &str) -> Json<Value> {
 }
 
 /// Forward an uploaded specimen to the Python triage sidecar and relay its
-/// JSON verdict. The sidecar owns the detectors; this hop only moves bytes.
+/// JSON verdict. Falls back to direct AutoTriageDispatcher invocation if
+/// the sidecar on 127.0.0.1:8091 is not running.
 async fn handle_triage_file(
     headers: HeaderMap,
     body: axum::body::Bytes,
@@ -372,44 +451,57 @@ async fn handle_triage_file(
         .unwrap_or("upload.bin")
         .to_string();
 
-    let mut req = format!(
-        "POST /triage HTTP/1.1\r\nHost: {}\r\nContent-Type: application/octet-stream\r\nX-Filename: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        SIDECAR,
-        name,
-        body.len()
-    )
-    .into_bytes();
-    req.extend_from_slice(&body);
+    if let Ok(mut stream) = tokio::net::TcpStream::connect(SIDECAR).await {
+        let mut req = format!(
+            "POST /triage HTTP/1.1\r\nHost: {}\r\nContent-Type: application/octet-stream\r\nX-Filename: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            SIDECAR,
+            name,
+            body.len()
+        )
+        .into_bytes();
+        req.extend_from_slice(&body);
 
-    let mut stream = match tokio::net::TcpStream::connect(SIDECAR).await {
-        Ok(s) => s,
-        Err(e) => {
-            return Json(json!({ "success": false, "error": format!("triage sidecar unreachable: {e}") }))
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        if stream.write_all(&req).await.is_ok() {
+            let mut buf = Vec::new();
+            if stream.read_to_end(&mut buf).await.is_ok() {
+                let split = buf
+                    .windows(4)
+                    .position(|w| w == b"\r\n\r\n")
+                    .map(|i| i + 4)
+                    .unwrap_or(0);
+                let body_bytes = &buf[split..];
+                let text = String::from_utf8_lossy(body_bytes).to_string();
+                if let Ok(val) = serde_json::from_str::<Value>(text.trim()) {
+                    return Json(json!({ "success": true, "data": val }));
+                }
+            }
         }
-    };
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    if let Err(e) = stream.write_all(&req).await {
-        return Json(json!({ "success": false, "error": format!("write failed: {e}") }));
-    }
-    let mut buf = Vec::new();
-    if let Err(e) = stream.read_to_end(&mut buf).await {
-        return Json(json!({ "success": false, "error": format!("read failed: {e}") }));
     }
 
-    let split = buf
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .map(|i| i + 4)
-        .unwrap_or(0);
-    let body_bytes = &buf[split..];
-    // chunked transfer would need decoding; the sidecar answers with a length
-    let text = String::from_utf8_lossy(body_bytes).to_string();
-    match serde_json::from_str::<Value>(text.trim()) {
-        Ok(val) => Json(json!({ "success": true, "data": val })),
-        Err(_) => Json(json!({
-            "success": false,
-            "error": "sidecar returned non-JSON",
-            "preview": text.chars().take(400).collect::<String>()
-        })),
+    // Fallback: write specimen to temp file and run AutoTriageDispatcher directly
+    let safe_name: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' { c } else { '_' })
+        .collect();
+    let tmp_path = std::env::temp_dir().join(format!("ctf_triage_{}_{}", std::process::id(), safe_name));
+    if let Err(e) = std::fs::write(&tmp_path, &body) {
+        return Json(json!({ "success": false, "error": format!("temp write failed: {e}") }));
     }
+    let script = r#"
+import json, os
+from pathlib import Path
+from ctf_toolkit.triage.dispatcher import AutoTriageDispatcher
+
+p = Path(os.environ["CTF_PAYLOAD"])
+try:
+    report = AutoTriageDispatcher.dispatch_file(p)
+    print(json.dumps({"success": True, "data": report}, default=str))
+finally:
+    try:
+        p.unlink()
+    except OSError:
+        pass
+"#;
+    run_python_with_payload(script, Some(tmp_path.to_string_lossy().to_string())).await
 }
